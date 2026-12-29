@@ -121,7 +121,15 @@ data class AppStrings(
     val scanGroupQrTitle: String,
     val scanGroupQrHint: String,
     val cameraPermissionRationale: String,
-    val grantCameraPermission: String
+    val grantCameraPermission: String,
+    // Mesh permissions & Bluetooth status
+    val permMissingTitle: String,
+    val permMissingBody: String,
+    val grantMeshPermissionsBtn: String,
+    val btOffTitle: String,
+    val btOffBody: String,
+    val turnOnBtBtn: String,
+    val meshReadyLabel: String
 )
 
 val SpanishStrings = AppStrings(
@@ -243,7 +251,14 @@ val SpanishStrings = AppStrings(
     scanGroupQrTitle = "Escanear QR del grupo",
     scanGroupQrHint = "Apunta la cámara al código QR del grupo comunitario.",
     cameraPermissionRationale = "Titlani necesita permiso de cámara únicamente para leer códigos QR sin internet.",
-    grantCameraPermission = "Permitir cámara"
+    grantCameraPermission = "Permitir cámara",
+    permMissingTitle = "Permisos sin internet pendientes",
+    permMissingBody = "Para enviar y recibir mensajes sin datos ni servidores, activa los permisos de Bluetooth y dispositivos Wi-Fi cercanos.",
+    grantMeshPermissionsBtn = "Activar permisos",
+    btOffTitle = "Bluetooth está apagado",
+    btOffBody = "Enciende Bluetooth para detectar otros celulares Titlani cercanos y reenviar mensajes.",
+    turnOnBtBtn = "Encender Bluetooth",
+    meshReadyLabel = "Permisos activos · Red mesh lista"
 )
 
 val EnglishStrings = AppStrings(
@@ -365,7 +380,14 @@ val EnglishStrings = AppStrings(
     scanGroupQrTitle = "Scan group QR",
     scanGroupQrHint = "Point your camera at the community group QR code.",
     cameraPermissionRationale = "Titlani needs camera access only to scan QR codes offline.",
-    grantCameraPermission = "Allow camera"
+    grantCameraPermission = "Allow camera",
+    permMissingTitle = "Offline permissions needed",
+    permMissingBody = "To send and receive messages without internet or servers, allow Bluetooth and nearby Wi-Fi device permissions.",
+    grantMeshPermissionsBtn = "Allow permissions",
+    btOffTitle = "Bluetooth is turned off",
+    btOffBody = "Turn on Bluetooth to discover nearby Titlani phones and relay messages.",
+    turnOnBtBtn = "Turn on Bluetooth",
+    meshReadyLabel = "Permissions active · Mesh ready"
 )
 
 fun stringsFor(language: AppLanguage): AppStrings =

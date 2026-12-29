@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,13 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.titlani.mesh.R
 import com.titlani.mesh.model.AppLanguage
+import com.titlani.mesh.ui.theme.AmberImportant
 import com.titlani.mesh.ui.theme.EmeraldOk
 import com.titlani.mesh.ui.theme.NeonBlue
 import com.titlani.mesh.ui.theme.NeonGlowBg
@@ -67,7 +69,11 @@ import com.titlani.mesh.ui.theme.TextSecondary
 @Composable
 fun TitlaniRootScreen(
     state: TitlaniUiState,
-    viewModel: MainViewModel
+    viewModel: MainViewModel,
+    hasMeshPermissions: Boolean = true,
+    isBluetoothEnabled: Boolean = true,
+    onRequestMeshPermissions: () -> Unit = {},
+    onTurnOnBluetooth: () -> Unit = {}
 ) {
     val s = stringsFor(state.settings.language)
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -94,73 +100,104 @@ fun TitlaniRootScreen(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             if (!isInConversation) {
-                TitlaniTopBar(
-                    language = state.settings.language,
-                    nearbyCount = state.nearbyPeers,
-                    strings = s,
-                    onToggleLanguage = { viewModel.toggleLanguage() },
-                    onMeshStatusClick = { showMeshDialog = true }
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SlateCard)
+                        .statusBarsPadding()
+                ) {
+                    TitlaniTopBar(
+                        language = state.settings.language,
+                        nearbyCount = state.nearbyPeers,
+                        strings = s,
+                        onToggleLanguage = { viewModel.toggleLanguage() },
+                        onMeshStatusClick = { showMeshDialog = true }
+                    )
+                    if (!hasMeshPermissions) {
+                        StatusActionBanner(
+                            title = s.permMissingTitle,
+                            body = s.permMissingBody,
+                            actionLabel = s.grantMeshPermissionsBtn,
+                            accentColor = AmberImportant,
+                            onAction = onRequestMeshPermissions
+                        )
+                    } else if (!isBluetoothEnabled) {
+                        StatusActionBanner(
+                            title = s.btOffTitle,
+                            body = s.btOffBody,
+                            actionLabel = s.turnOnBtBtn,
+                            accentColor = NeonBlue,
+                            onAction = onTurnOnBluetooth
+                        )
+                    }
+                }
             }
         },
         bottomBar = {
             if (!isInConversation) {
-                NavigationBar(
-                    containerColor = SlateCard,
-                    tonalElevation = 0.dp
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SlateCard)
+                        .navigationBarsPadding()
                 ) {
-                    NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (totalChatsBadge > 0) {
-                                        Badge(containerColor = NeonBlue, contentColor = ObsidianBg) {
-                                            Text(totalChatsBadge.toString(), fontWeight = FontWeight.Bold)
+                    NavigationBar(
+                        containerColor = SlateCard,
+                        tonalElevation = 0.dp
+                    ) {
+                        NavigationBarItem(
+                            selected = selectedTab == 0,
+                            onClick = { selectedTab = 0 },
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (totalChatsBadge > 0) {
+                                            Badge(containerColor = NeonBlue, contentColor = ObsidianBg) {
+                                                Text(totalChatsBadge.toString(), fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
+                                ) {
+                                    Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = s.tabChats)
                                 }
-                            ) {
-                                Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = s.tabChats)
-                            }
-                        },
-                        label = { Text(s.tabChats, maxLines = 1) },
-                        colors = navItemColors()
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (totalGroupsBadge > 0) {
-                                        Badge(containerColor = NeonBlue, contentColor = ObsidianBg) {
-                                            Text(totalGroupsBadge.toString(), fontWeight = FontWeight.Bold)
+                            },
+                            label = { Text(s.tabChats, maxLines = 1) },
+                            colors = navItemColors()
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (totalGroupsBadge > 0) {
+                                            Badge(containerColor = NeonBlue, contentColor = ObsidianBg) {
+                                                Text(totalGroupsBadge.toString(), fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
+                                ) {
+                                    Icon(Icons.Outlined.Groups, contentDescription = s.tabGroups)
                                 }
-                            ) {
-                                Icon(Icons.Outlined.Groups, contentDescription = s.tabGroups)
-                            }
-                        },
-                        label = { Text(s.tabGroups, maxLines = 1) },
-                        colors = navItemColors()
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        icon = { Icon(Icons.Outlined.Badge, contentDescription = s.tabMyId) },
-                        label = { Text(s.tabMyId, maxLines = 1) },
-                        colors = navItemColors()
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 3,
-                        onClick = { selectedTab = 3 },
-                        icon = { Icon(Icons.Outlined.Settings, contentDescription = s.tabSettings) },
-                        label = { Text(s.tabSettings, maxLines = 1) },
-                        colors = navItemColors()
-                    )
+                            },
+                            label = { Text(s.tabGroups, maxLines = 1) },
+                            colors = navItemColors()
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 2,
+                            onClick = { selectedTab = 2 },
+                            icon = { Icon(Icons.Outlined.Badge, contentDescription = s.tabMyId) },
+                            label = { Text(s.tabMyId, maxLines = 1) },
+                            colors = navItemColors()
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 3,
+                            onClick = { selectedTab = 3 },
+                            icon = { Icon(Icons.Outlined.Settings, contentDescription = s.tabSettings) },
+                            label = { Text(s.tabSettings, maxLines = 1) },
+                            colors = navItemColors()
+                        )
+                    }
                 }
             }
         }
@@ -216,9 +253,37 @@ fun TitlaniRootScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(s.meshModalBody, color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
                     Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (hasMeshPermissions && isBluetoothEnabled) s.meshReadyLabel else if (!hasMeshPermissions) s.permMissingTitle else s.btOffTitle,
+                        color = if (hasMeshPermissions && isBluetoothEnabled) EmeraldOk else AmberImportant,
+                        fontWeight = FontWeight.Bold
+                    )
                     Text(s.meshPeersCount(state.nearbyPeers), color = NeonBlue, fontWeight = FontWeight.SemiBold)
                     Text(s.meshRelayCount(state.relayQueueCount), color = TextPrimary)
                     Text(s.meshPendingCount(state.pendingOutgoingCount), color = TextPrimary)
+                    if (!hasMeshPermissions) {
+                        Button(
+                            onClick = {
+                                showMeshDialog = false
+                                onRequestMeshPermissions()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberImportant, contentColor = ObsidianBg),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(s.grantMeshPermissionsBtn, fontWeight = FontWeight.Bold)
+                        }
+                    } else if (!isBluetoothEnabled) {
+                        Button(
+                            onClick = {
+                                showMeshDialog = false
+                                onTurnOnBluetooth()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NeonBlue, contentColor = ObsidianBg),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(s.turnOnBtBtn, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -234,6 +299,49 @@ fun TitlaniRootScreen(
 }
 
 @Composable
+private fun StatusActionBanner(
+    title: String,
+    body: String,
+    actionLabel: String,
+    accentColor: androidx.compose.ui.graphics.Color,
+    onAction: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ObsidianBg)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(accentColor.copy(alpha = 0.14f))
+            .border(1.dp, accentColor.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = accentColor
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextPrimary
+            )
+        }
+        Button(
+            onClick = onAction,
+            colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = ObsidianBg),
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Text(actionLabel, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold)
+        }
+    }
+}
+
+@Composable
 private fun TitlaniTopBar(
     language: AppLanguage,
     nearbyCount: Int,
@@ -245,7 +353,7 @@ private fun TitlaniTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(SlateCard)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -256,7 +364,7 @@ private fun TitlaniTopBar(
                 contentDescription = strings.appName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .border(1.2.dp, NeonBlue.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
             )
@@ -281,7 +389,7 @@ private fun TitlaniTopBar(
                     .background(SlateElevated)
                     .border(1.dp, SlateBorder, RoundedCornerShape(999.dp))
                     .clickable(onClick = onToggleLanguage)
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -310,7 +418,7 @@ private fun TitlaniTopBar(
                     .background(NeonGlowBg)
                     .border(1.dp, NeonBlue.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
                     .clickable(onClick = onMeshStatusClick)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Titlani</string>
+    <string name="service_channel_name">Red local Titlani</string>
+    <string name="service_channel_desc">Mantiene la comunicación cifrada sin internet activa.</string>
+    <string name="service_notif_title">Titlani activo sin internet</string>
+    <string name="service_notif_text">Escuchando y reenviando mensajes cifrados por Bluetooth y Wi-Fi local.</string>
+</resources>

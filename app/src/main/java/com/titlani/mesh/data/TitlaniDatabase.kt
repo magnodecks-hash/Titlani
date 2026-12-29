@@ -1,0 +1,305 @@
+package com.titlani.mesh.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.titlani.mesh.model.ChatMessage
+import com.titlani.mesh.model.Contact
+import com.titlani.mesh.model.GroupInfo
+import com.titlani.mesh.model.MessageStatus
+import com.titlani.mesh.model.PendingContactRequest
+
+/**
+ * Base de datos SQLite 100% local dentro del celular.
+ * Los mensajes guardados aqui nunca caducan; solo el usuario puede borrarlos.
+ */
+class TitlaniDatabase(context: Context) :
+    SQLiteOpenHelper(context, "titlani_local.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE contacts (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                ed25519_pub TEXT NOT NULL,
+                x25519_pub TEXT NOT NULL,
+                added_at INTEGER NOT NULL,
+                unread_count INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE groups (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                sym_key_hex TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                unread_count INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE messages (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                is_group INTEGER NOT NULL,
+                sender_name TEXT NOT NULL,
+                sender_pseudo_id TEXT NOT NULL,
+                text TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                is_outgoing INTEGER NOT NULL,
+                hops_used INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'sending',
+                is_important INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX idx_messages_conv ON messages (conversation_id, timestamp)"
+        )
+        db.execSQL(
+            """
+            CREATE TABLE contact_requests (
+                id TEXT PRIMARY KEY,
+                group_id TEXT NOT NULL,
+                group_name TEXT NOT NULL,
+                from_name TEXT NOT NULL,
+                from_pseudo_id TEXT NOT NULL,
+                requester_ephemeral_hex TEXT NOT NULL,
+                encrypted_payload TEXT NOT NULL,
+                nonce_b64 TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Version inicial 1
+    }
+
+    @Synchronized
+    fun upsertContact(contact: Contact) {
+        val cv = ContentValues().apply {
+            put("id", contact.id)
+            put("display_name", contact.displayName)
+            put("ed25519_pub", contact.ed25519PublicHex)
+            put("x25519_pub", contact.x25519PublicHex)
+            put("added_at", contact.addedAt)
+            put("unread_count", contact.unreadCount)
+        }
+        writableDatabase.insertWithOnConflict("contacts", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun getAllContacts(): List<Contact> {
+        val list = mutableListOf<Contact>()
+        readableDatabase.rawQuery(
+            "SELECT id, display_name, ed25519_pub, x25519_pub, added_at, unread_count FROM contacts ORDER BY added_at DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    Contact(
+                        id = c.getString(0),
+                        displayName = c.getString(1),
+                        ed25519PublicHex = c.getString(2),
+                        x25519PublicHex = c.getString(3),
+                        addedAt = c.getLong(4),
+                        unreadCount = c.getInt(5)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun incrementContactUnread(contactId: String) {
+        writableDatabase.execSQL(
+            "UPDATE contacts SET unread_count = unread_count + 1 WHERE id = ?",
+            arrayOf(contactId)
+        )
+    }
+
+    @Synchronized
+    fun clearContactUnread(contactId: String) {
+        writableDatabase.execSQL(
+            "UPDATE contacts SET unread_count = 0 WHERE id = ?",
+            arrayOf(contactId)
+        )
+    }
+
+    @Synchronized
+    fun upsertGroup(group: GroupInfo) {
+        val cv = ContentValues().apply {
+            put("id", group.id)
+            put("name", group.name)
+            put("sym_key_hex", group.symmetricKeyHex)
+            put("created_at", group.createdAt)
+            put("unread_count", group.unreadCount)
+        }
+        writableDatabase.insertWithOnConflict("groups", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun getAllGroups(): List<GroupInfo> {
+        val list = mutableListOf<GroupInfo>()
+        readableDatabase.rawQuery(
+            "SELECT id, name, sym_key_hex, created_at, unread_count FROM groups ORDER BY created_at DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    GroupInfo(
+                        id = c.getString(0),
+                        name = c.getString(1),
+                        symmetricKeyHex = c.getString(2),
+                        createdAt = c.getLong(3),
+                        unreadCount = c.getInt(4)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun incrementGroupUnread(groupId: String) {
+        writableDatabase.execSQL(
+            "UPDATE groups SET unread_count = unread_count + 1 WHERE id = ?",
+            arrayOf(groupId)
+        )
+    }
+
+    @Synchronized
+    fun clearGroupUnread(groupId: String) {
+        writableDatabase.execSQL(
+            "UPDATE groups SET unread_count = 0 WHERE id = ?",
+            arrayOf(groupId)
+        )
+    }
+
+    @Synchronized
+    fun insertMessage(msg: ChatMessage) {
+        val cv = ContentValues().apply {
+            put("id", msg.id)
+            put("conversation_id", msg.conversationId)
+            put("is_group", if (msg.isGroup) 1 else 0)
+            put("sender_name", msg.senderName)
+            put("sender_pseudo_id", msg.senderPseudoId)
+            put("text", msg.text)
+            put("timestamp", msg.timestamp)
+            put("is_outgoing", if (msg.isOutgoing) 1 else 0)
+            put("hops_used", msg.hopsUsed)
+            put("status", msg.status.wire)
+            put("is_important", if (msg.isImportant) 1 else 0)
+        }
+        writableDatabase.insertWithOnConflict("messages", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    @Synchronized
+    fun updateMessageStatus(messageId: String, status: MessageStatus) {
+        val cv = ContentValues().apply {
+            put("status", status.wire)
+        }
+        writableDatabase.update("messages", cv, "id = ?", arrayOf(messageId))
+    }
+
+    @Synchronized
+    fun getAllMessages(): List<ChatMessage> {
+        val list = mutableListOf<ChatMessage>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, conversation_id, is_group, sender_name, sender_pseudo_id, text,
+                   timestamp, is_outgoing, hops_used, status, is_important
+            FROM messages
+            ORDER BY timestamp ASC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    ChatMessage(
+                        id = c.getString(0),
+                        conversationId = c.getString(1),
+                        isGroup = c.getInt(2) == 1,
+                        senderName = c.getString(3),
+                        senderPseudoId = c.getString(4),
+                        text = c.getString(5),
+                        timestamp = c.getLong(6),
+                        isOutgoing = c.getInt(7) == 1,
+                        hopsUsed = c.getInt(8),
+                        status = MessageStatus.fromWire(c.getString(9)),
+                        isImportant = c.getInt(10) == 1
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun insertContactRequest(req: PendingContactRequest) {
+        val cv = ContentValues().apply {
+            put("id", req.id)
+            put("group_id", req.groupId)
+            put("group_name", req.groupName)
+            put("from_name", req.fromName)
+            put("from_pseudo_id", req.fromPseudoId)
+            put("requester_ephemeral_hex", req.requesterEphemeralX25519Hex)
+            put("encrypted_payload", req.encryptedPayloadBase64)
+            put("nonce_b64", req.nonceBase64)
+            put("created_at", req.createdAt)
+        }
+        writableDatabase.insertWithOnConflict("contact_requests", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun getAllContactRequests(): List<PendingContactRequest> {
+        val list = mutableListOf<PendingContactRequest>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, group_id, group_name, from_name, from_pseudo_id,
+                   requester_ephemeral_hex, encrypted_payload, nonce_b64, created_at
+            FROM contact_requests
+            ORDER BY created_at DESC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    PendingContactRequest(
+                        id = c.getString(0),
+                        groupId = c.getString(1),
+                        groupName = c.getString(2),
+                        fromName = c.getString(3),
+                        fromPseudoId = c.getString(4),
+                        requesterEphemeralX25519Hex = c.getString(5),
+                        encryptedPayloadBase64 = c.getString(6),
+                        nonceBase64 = c.getString(7),
+                        createdAt = c.getLong(8)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun deleteContactRequest(requestId: String) {
+        writableDatabase.delete("contact_requests", "id = ?", arrayOf(requestId))
+    }
+
+    @Synchronized
+    fun wipeAllData() {
+        writableDatabase.delete("messages", null, null)
+        writableDatabase.delete("contacts", null, null)
+        writableDatabase.delete("groups", null, null)
+        writableDatabase.delete("contact_requests", null, null)
+    }
+}

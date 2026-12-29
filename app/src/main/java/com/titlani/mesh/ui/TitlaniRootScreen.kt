@@ -1,0 +1,341 @@
+package com.titlani.mesh.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.titlani.mesh.R
+import com.titlani.mesh.model.AppLanguage
+import com.titlani.mesh.ui.theme.EmeraldOk
+import com.titlani.mesh.ui.theme.NeonBlue
+import com.titlani.mesh.ui.theme.NeonGlowBg
+import com.titlani.mesh.ui.theme.ObsidianBg
+import com.titlani.mesh.ui.theme.SlateBorder
+import com.titlani.mesh.ui.theme.SlateCard
+import com.titlani.mesh.ui.theme.SlateElevated
+import com.titlani.mesh.ui.theme.TextPrimary
+import com.titlani.mesh.ui.theme.TextSecondary
+
+@Composable
+fun TitlaniRootScreen(
+    state: TitlaniUiState,
+    viewModel: MainViewModel
+) {
+    val s = stringsFor(state.settings.language)
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var showMeshDialog by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.toastMessage) {
+        val msg = state.toastMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearToast()
+        }
+    }
+
+    val openContact = state.contacts.firstOrNull { it.id == state.openContactId }
+    val openGroup = state.groups.firstOrNull { it.id == state.openGroupId }
+    val isInConversation = openContact != null || openGroup != null
+
+    val totalChatsBadge = state.contacts.sumOf { it.unreadCount } + state.pendingRequests.size
+    val totalGroupsBadge = state.groups.sumOf { it.unreadCount }
+
+    Scaffold(
+        containerColor = ObsidianBg,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        topBar = {
+            if (!isInConversation) {
+                TitlaniTopBar(
+                    language = state.settings.language,
+                    nearbyCount = state.nearbyPeers,
+                    strings = s,
+                    onToggleLanguage = { viewModel.toggleLanguage() },
+                    onMeshStatusClick = { showMeshDialog = true }
+                )
+            }
+        },
+        bottomBar = {
+            if (!isInConversation) {
+                NavigationBar(
+                    containerColor = SlateCard,
+                    tonalElevation = 0.dp
+                ) {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (totalChatsBadge > 0) {
+                                        Badge(containerColor = NeonBlue, contentColor = ObsidianBg) {
+                                            Text(totalChatsBadge.toString(), fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = s.tabChats)
+                            }
+                        },
+                        label = { Text(s.tabChats, maxLines = 1) },
+                        colors = navItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (totalGroupsBadge > 0) {
+                                        Badge(containerColor = NeonBlue, contentColor = ObsidianBg) {
+                                            Text(totalGroupsBadge.toString(), fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Outlined.Groups, contentDescription = s.tabGroups)
+                            }
+                        },
+                        label = { Text(s.tabGroups, maxLines = 1) },
+                        colors = navItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Outlined.Badge, contentDescription = s.tabMyId) },
+                        label = { Text(s.tabMyId, maxLines = 1) },
+                        colors = navItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        icon = { Icon(Icons.Outlined.Settings, contentDescription = s.tabSettings) },
+                        label = { Text(s.tabSettings, maxLines = 1) },
+                        colors = navItemColors()
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(ObsidianBg)
+        ) {
+            when {
+                openContact != null -> {
+                    DirectChatThreadScreen(
+                        contact = openContact,
+                        messages = state.messages.filter { !it.isGroup && it.conversationId == openContact.id },
+                        strings = s,
+                        onBack = { viewModel.openContact(null) },
+                        onSend = { text, important -> viewModel.sendDirectMessage(openContact, text, important) }
+                    )
+                }
+                openGroup != null -> {
+                    GroupChatThreadScreen(
+                        group = openGroup,
+                        messages = state.messages.filter { it.isGroup && it.conversationId == openGroup.id },
+                        strings = s,
+                        onBack = { viewModel.openGroup(null) },
+                        onSend = { text, important -> viewModel.sendGroupMessage(openGroup, text, important) },
+                        onRequestDirectContact = { pseudoId, displayName ->
+                            viewModel.sendGroupContactRequest(openGroup, pseudoId, displayName)
+                        }
+                    )
+                }
+                else -> {
+                    when (selectedTab) {
+                        0 -> ChatsScreen(state = state, strings = s, viewModel = viewModel)
+                        1 -> GroupsScreen(state = state, strings = s, viewModel = viewModel)
+                        2 -> MyIdScreen(state = state, strings = s, viewModel = viewModel)
+                        3 -> SettingsScreen(state = state, strings = s, viewModel = viewModel)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMeshDialog) {
+        AlertDialog(
+            onDismissRequest = { showMeshDialog = false },
+            containerColor = SlateCard,
+            title = {
+                Text(s.meshModalTitle, color = TextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(s.meshModalBody, color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(s.meshPeersCount(state.nearbyPeers), color = NeonBlue, fontWeight = FontWeight.SemiBold)
+                    Text(s.meshRelayCount(state.relayQueueCount), color = TextPrimary)
+                    Text(s.meshPendingCount(state.pendingOutgoingCount), color = TextPrimary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showMeshDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonBlue, contentColor = ObsidianBg)
+                ) {
+                    Text(s.close, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun TitlaniTopBar(
+    language: AppLanguage,
+    nearbyCount: Int,
+    strings: AppStrings,
+    onToggleLanguage: () -> Unit,
+    onMeshStatusClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SlateCard)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        // Logo oficial Titlani + nombre
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                painter = painterResource(id = R.drawable.titlani_logo),
+                contentDescription = strings.appName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.2.dp, NeonBlue.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = strings.appName,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = TextPrimary
+            )
+        }
+
+        // Boton rapido de idioma ES | EN + estado de red cercana
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Boton de 1 toque ES | EN
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(SlateElevated)
+                    .border(1.dp, SlateBorder, RoundedCornerShape(999.dp))
+                    .clickable(onClick = onToggleLanguage)
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "ES",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (language == AppLanguage.ES) FontWeight.ExtraBold else FontWeight.Medium,
+                    color = if (language == AppLanguage.ES) NeonBlue else TextSecondary
+                )
+                Text(
+                    text = " | ",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateBorder
+                )
+                Text(
+                    text = "EN",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (language == AppLanguage.EN) FontWeight.ExtraBold else FontWeight.Medium,
+                    color = if (language == AppLanguage.EN) NeonBlue else TextSecondary
+                )
+            }
+
+            // Pill de celulares cercanos
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(NeonGlowBg)
+                    .border(1.dp, NeonBlue.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .clickable(onClick = onMeshStatusClick)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (nearbyCount > 0) EmeraldOk else NeonBlue)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = strings.nearbyLabel(nearbyCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = NeonBlue
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun navItemColors() = NavigationBarItemDefaults.colors(
+    selectedIconColor = NeonBlue,
+    selectedTextColor = NeonBlue,
+    unselectedIconColor = TextSecondary,
+    unselectedTextColor = TextSecondary,
+    indicatorColor = NeonGlowBg
+)

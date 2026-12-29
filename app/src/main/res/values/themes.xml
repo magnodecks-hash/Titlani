@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Titlani" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/titlani_bg</item>
+        <item name="android:statusBarColor">@color/titlani_bg</item>
+        <item name="android:navigationBarColor">@color/titlani_surface_nav</item>
+    </style>
+    <color name="titlani_bg">#0A0E17</color>
+    <color name="titlani_surface_nav">#0E1422</color>
+    <color name="ic_launcher_background">#0C1019</color>
+</resources>

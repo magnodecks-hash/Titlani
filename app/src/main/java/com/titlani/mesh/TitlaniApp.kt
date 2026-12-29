@@ -4,15 +4,14 @@ import android.app.Application
 import com.titlani.mesh.data.PreferencesStore
 import com.titlani.mesh.data.TitlaniDatabase
 import com.titlani.mesh.mesh.BleMeshManager
+import com.titlani.mesh.mesh.MeshEngine
 import com.titlani.mesh.mesh.MeshRouter
 import com.titlani.mesh.mesh.WifiDirectManager
-import com.titlani.mesh.model.MeshPacket
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
 
 /**
- * Punto de entrada de la aplicacion Titlani.
- * Mantiene una sola instancia del almacenamiento local, enrutador DTN y radios offline.
+ * Punto de entrada de la aplicacion Titlani (v1.0.2).
+ * Mantiene vivos el almacenamiento local, el enrutador DTN persistente,
+ * el motor de recepcion/notificaciones en segundo plano y las radios offline.
  */
 class TitlaniApp : Application() {
 
@@ -26,9 +25,8 @@ class TitlaniApp : Application() {
         private set
     lateinit var wifiDirectManager: WifiDirectManager
         private set
-
-    private val _incomingPackets = MutableSharedFlow<MeshPacket>(extraBufferCapacity = 128)
-    val incomingPackets: SharedFlow<MeshPacket> = _incomingPackets
+    lateinit var meshEngine: MeshEngine
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -37,17 +35,40 @@ class TitlaniApp : Application() {
 
         val settings = preferencesStore.loadSettings()
         meshRouter = MeshRouter(
-            maxRelayBytes = settings.relayStorageMb.toLong() * 1024L * 1024L
+            maxRelayBytes = settings.relayStorageMb.toLong() * 1024L * 1024L,
+            onPersistPacket = { packet, isPending ->
+                runCatching { database.saveQueuedPacket(packet, isPending) }
+            },
+            onDeletePersistedPacket = { packetId ->
+                runCatching { database.deleteQueuedPacket(packetId) }
+            },
+            onClearPersistedQueue = {
+                runCatching { database.clearQueuedPackets() }
+            }
         ).apply {
             repeaterEnabled = settings.repeaterEnabled
+        }
+
+        // Restaurar cola de reenvio y pendientes guardados en SQLite (sobrevive reinicios)
+        runCatching {
+            val (relayPackets, pendingPackets) = database.loadQueuedPackets()
+            meshRouter.restorePersistedQueue(relayPackets, pendingPackets)
         }
 
         bleMeshManager = BleMeshManager(
             context = this,
             router = meshRouter,
             onPacketDecoded = { packet ->
-                _incomingPackets.tryEmit(packet)
+                meshEngine.handleIncomingPacket(packet)
             }
+        )
+
+        meshEngine = MeshEngine(
+            context = this,
+            prefs = preferencesStore,
+            db = database,
+            router = meshRouter,
+            triggerSync = { bleMeshManager.triggerImmediateSync() }
         )
 
         wifiDirectManager = WifiDirectManager(

@@ -13,10 +13,14 @@ import com.titlani.mesh.model.PacketType
  *    normales mas antiguos y se protegen los marcados como importantes.
  * 4. Confirmacion de entrega (ACK): al recibirse un ACK, se borra el paquete del buzon
  *    de reenvio y de los reintentos pendientes del emisor.
+ * 5. Persistencia opcional en SQLite mediante callbacks para sobrevivir reinicios.
  */
 class MeshRouter(
     private val maxSeenIds: Int = 8000,
-    maxRelayBytes: Long = 50L * 1024L * 1024L
+    maxRelayBytes: Long = 50L * 1024L * 1024L,
+    private val onPersistPacket: ((packet: MeshPacket, isPendingOutgoing: Boolean) -> Unit)? = null,
+    private val onDeletePersistedPacket: ((packetId: String) -> Unit)? = null,
+    private val onClearPersistedQueue: (() -> Unit)? = null
 ) {
     private val lock = Any()
     private val seenIds = LinkedHashSet<String>()
@@ -33,10 +37,32 @@ class MeshRouter(
     @Volatile
     var repeaterEnabled: Boolean = true
 
+    /**
+     * Restaura paquetes guardados en SQLite al arrancar la app o tras un reinicio.
+     */
+    fun restorePersistedQueue(relayPackets: List<MeshPacket>, pendingPackets: List<MeshPacket>) {
+        synchronized(lock) {
+            for (pkt in pendingPackets) {
+                recordSeenLocked(pkt.id)
+                if (pkt.type != PacketType.DELIVERY_ACK) {
+                    pendingOutgoing[pkt.id] = pkt
+                }
+                addToRelayLocked(pkt, persist = false)
+            }
+            for (pkt in relayPackets) {
+                recordSeenLocked(pkt.id)
+                if (!relayQueue.containsKey(pkt.id)) {
+                    addToRelayLocked(pkt, persist = false)
+                }
+            }
+            enforceSpaceBudgetLocked(persistRemovals = true)
+        }
+    }
+
     fun updateRelaySpaceLimitBytes(bytes: Long) {
         synchronized(lock) {
             maxRelayBytesLimit = bytes.coerceAtLeast(2048L)
-            enforceSpaceBudgetLocked()
+            enforceSpaceBudgetLocked(persistRemovals = true)
         }
     }
 
@@ -47,10 +73,11 @@ class MeshRouter(
     fun enqueueOwnOutgoing(packet: MeshPacket) {
         synchronized(lock) {
             recordSeenLocked(packet.id)
-            if (packet.type != PacketType.DELIVERY_ACK) {
+            val isPending = packet.type != PacketType.DELIVERY_ACK
+            if (isPending) {
                 pendingOutgoing[packet.id] = packet
             }
-            addToRelayLocked(packet)
+            addToRelayLocked(packet, persist = true, isPendingOutgoing = isPending)
         }
     }
 
@@ -70,8 +97,9 @@ class MeshRouter(
 
             // Si es una confirmacion de entrega (ACK), limpia el paquete original
             if (packet.type == PacketType.DELIVERY_ACK && packet.ackTargetId.isNotEmpty()) {
-                removeFromRelayLocked(packet.ackTargetId)
+                removeFromRelayLocked(packet.ackTargetId, persistRemoval = true)
                 pendingOutgoing.remove(packet.ackTargetId)
+                onDeletePersistedPacket?.invoke(packet.ackTargetId)
             }
 
             // Reenviar a otros celulares si el modo repetidor esta activo y quedan saltos
@@ -83,7 +111,7 @@ class MeshRouter(
                     ttl = packet.ttl - 1,
                     hops = packet.hops + 1
                 )
-                addToRelayLocked(forwarded)
+                addToRelayLocked(forwarded, persist = true, isPendingOutgoing = false)
             }
             return true
         }
@@ -119,7 +147,8 @@ class MeshRouter(
     fun markDelivered(packetId: String) {
         synchronized(lock) {
             pendingOutgoing.remove(packetId)
-            removeFromRelayLocked(packetId)
+            removeFromRelayLocked(packetId, persistRemoval = true)
+            onDeletePersistedPacket?.invoke(packetId)
         }
     }
 
@@ -136,6 +165,7 @@ class MeshRouter(
             relayPacketSizes.clear()
             pendingOutgoing.clear()
             currentRelayBytes = 0L
+            onClearPersistedQueue?.invoke()
         }
     }
 
@@ -147,24 +177,34 @@ class MeshRouter(
         }
     }
 
-    private fun addToRelayLocked(packet: MeshPacket) {
+    private fun addToRelayLocked(
+        packet: MeshPacket,
+        persist: Boolean,
+        isPendingOutgoing: Boolean = false
+    ) {
         val estimatedSize = estimatePacketBytes(packet)
-        removeFromRelayLocked(packet.id)
+        removeFromRelayLocked(packet.id, persistRemoval = false)
         relayQueue[packet.id] = packet
         relayPacketSizes[packet.id] = estimatedSize
         currentRelayBytes += estimatedSize
-        enforceSpaceBudgetLocked()
+        if (persist) {
+            onPersistPacket?.invoke(packet, isPendingOutgoing)
+        }
+        enforceSpaceBudgetLocked(persistRemovals = persist)
     }
 
-    private fun removeFromRelayLocked(packetId: String) {
+    private fun removeFromRelayLocked(packetId: String, persistRemoval: Boolean) {
         val removed = relayQueue.remove(packetId)
         if (removed != null) {
             val size = relayPacketSizes.remove(packetId) ?: 0
             currentRelayBytes = (currentRelayBytes - size).coerceAtLeast(0L)
+            if (persistRemoval && !pendingOutgoing.containsKey(packetId)) {
+                onDeletePersistedPacket?.invoke(packetId)
+            }
         }
     }
 
-    private fun enforceSpaceBudgetLocked() {
+    private fun enforceSpaceBudgetLocked(persistRemovals: Boolean) {
         while (currentRelayBytes > maxRelayBytesLimit && relayQueue.isNotEmpty()) {
             // 1) Buscar primero el paquete NORMAL (no importante) mas antiguo
             var evictId: String? = null
@@ -178,7 +218,7 @@ class MeshRouter(
             if (evictId == null) {
                 evictId = relayQueue.keys.iterator().next()
             }
-            removeFromRelayLocked(evictId)
+            removeFromRelayLocked(evictId, persistRemoval = persistRemovals)
         }
     }
 

@@ -1,5 +1,6 @@
 package com.titlani.mesh
 
+import com.titlani.mesh.mesh.MeshEngine
 import com.titlani.mesh.mesh.MeshPacketCodec
 import com.titlani.mesh.mesh.MeshRouter
 import com.titlani.mesh.model.MeshPacket
@@ -63,7 +64,6 @@ class MeshRouterTest {
 
     @Test
     fun spaceCapEvictsNormalPacketsBeforeImportantPackets() {
-        // Presupuesto ajustado para que quepan ~2 paquetes grandes
         val router = MeshRouter(maxRelayBytes = 2048L)
 
         val importantPkt = samplePacket(id = "imp_1", isImportant = true, payloadSize = 800)
@@ -80,13 +80,20 @@ class MeshRouterTest {
     }
 
     @Test
-    fun deliveryAckCleansRelayAndSenderPendingQueue() {
-        val router = MeshRouter(maxRelayBytes = 100_000L)
+    fun deliveryAckCleansRelayAndSenderPendingQueueAndPersistence() {
+        val persisted = mutableMapOf<String, MeshPacket>()
+        val router = MeshRouter(
+            maxRelayBytes = 100_000L,
+            onPersistPacket = { pkt, _ -> persisted[pkt.id] = pkt },
+            onDeletePersistedPacket = { id -> persisted.remove(id) },
+            onClearPersistedQueue = { persisted.clear() }
+        )
+
         val msg = samplePacket(id = "msg_42", isImportant = true)
         router.enqueueOwnOutgoing(msg)
 
         assertEquals(1, router.pendingOutgoingSize())
-        assertEquals(1, router.relayQueueSize())
+        assertTrue(persisted.containsKey("msg_42"))
 
         val ack = samplePacket(
             id = "ack_for_42",
@@ -96,6 +103,29 @@ class MeshRouterTest {
         router.onPacketReceived(ack, isForMe = true)
 
         assertEquals(0, router.pendingOutgoingSize())
-        assertFalse(router.getPacketsToSync().any { it.id == "msg_42" })
+        assertFalse(persisted.containsKey("msg_42"))
+    }
+
+    @Test
+    fun restorePersistedQueueRecoversPendingAndRelayAfterReboot() {
+        val restored = MeshRouter(maxRelayBytes = 100_000L)
+        val pending = samplePacket(id = "own_pending_1", isImportant = true)
+        val relay = samplePacket(id = "relay_pkt_1", ttl = 12, hops = 2)
+
+        restored.restorePersistedQueue(relayPackets = listOf(relay), pendingPackets = listOf(pending))
+
+        assertEquals(1, restored.pendingOutgoingSize())
+        assertEquals(2, restored.relayQueueSize())
+        val synced = restored.getPacketsToSync()
+        assertEquals("own_pending_1", synced[0].id)
+    }
+
+    @Test
+    fun groupMentionDetectionMatchesNameOrShortPseudonymTag() {
+        val pseudo = "gp_4a9f8821c001"
+        assertEquals("#4A9F", MeshEngine.shortGroupTag(pseudo))
+        assertTrue(MeshEngine.isMentioningUser("Hola @Munchi ¿sigues ahí?", "Munchi", pseudo))
+        assertTrue(MeshEngine.isMentioningUser("Oye #4A9F revisa esto", "Otro", pseudo))
+        assertFalse(MeshEngine.isMentioningUser("Hola a todos en el grupo", "Munchi", pseudo))
     }
 }

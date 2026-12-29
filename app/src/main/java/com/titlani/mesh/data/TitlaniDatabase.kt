@@ -4,18 +4,23 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.titlani.mesh.mesh.MeshPacketCodec
 import com.titlani.mesh.model.ChatMessage
 import com.titlani.mesh.model.Contact
 import com.titlani.mesh.model.GroupInfo
+import com.titlani.mesh.model.MeshPacket
 import com.titlani.mesh.model.MessageStatus
 import com.titlani.mesh.model.PendingContactRequest
+import java.nio.charset.StandardCharsets
 
 /**
  * Base de datos SQLite 100% local dentro del celular.
- * Los mensajes guardados aqui nunca caducan; solo el usuario puede borrarlos.
+ * - Los mensajes guardados aqui nunca caducan; solo el usuario puede borrarlos.
+ * - Version 2: agrega silencio/menciones en grupos, borrado individual de contactos/hilos
+ *   y tabla mesh_queue para que la cola de reenvio sobreviva reinicios del celular.
  */
 class TitlaniDatabase(context: Context) :
-    SQLiteOpenHelper(context, "titlani_local.db", null, 1) {
+    SQLiteOpenHelper(context, "titlani_local.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -37,7 +42,9 @@ class TitlaniDatabase(context: Context) :
                 name TEXT NOT NULL,
                 sym_key_hex TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
-                unread_count INTEGER NOT NULL DEFAULT 0
+                unread_count INTEGER NOT NULL DEFAULT 0,
+                muted INTEGER NOT NULL DEFAULT 0,
+                has_unread_mention INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -76,10 +83,29 @@ class TitlaniDatabase(context: Context) :
             )
             """.trimIndent()
         )
+        createMeshQueueTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Version inicial 1
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN muted INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN has_unread_mention INTEGER NOT NULL DEFAULT 0") }
+            createMeshQueueTable(db)
+        }
+    }
+
+    private fun createMeshQueueTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS mesh_queue (
+                packet_id TEXT PRIMARY KEY,
+                is_pending_outgoing INTEGER NOT NULL DEFAULT 0,
+                is_important INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                packet_json TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     @Synchronized
@@ -96,10 +122,30 @@ class TitlaniDatabase(context: Context) :
     }
 
     @Synchronized
+    fun renameContact(contactId: String, newName: String) {
+        val clean = newName.trim().take(32)
+        if (clean.isEmpty()) return
+        val cv = ContentValues().apply { put("display_name", clean) }
+        writableDatabase.update("contacts", cv, "id = ?", arrayOf(contactId))
+    }
+
+    @Synchronized
+    fun deleteContact(contactId: String) {
+        writableDatabase.delete("messages", "conversation_id = ? AND is_group = 0", arrayOf(contactId))
+        writableDatabase.delete("contacts", "id = ?", arrayOf(contactId))
+    }
+
+    @Synchronized
+    fun clearDirectChatMessages(contactId: String) {
+        writableDatabase.delete("messages", "conversation_id = ? AND is_group = 0", arrayOf(contactId))
+        clearContactUnread(contactId)
+    }
+
+    @Synchronized
     fun getAllContacts(): List<Contact> {
         val list = mutableListOf<Contact>()
         readableDatabase.rawQuery(
-            "SELECT id, display_name, ed25519_pub, x25519_pub, added_at, unread_count FROM contacts ORDER BY added_at DESC",
+            "SELECT id, display_name, ed25519_pub, x25519_pub, added_at, unread_count FROM contacts ORDER BY LOWER(display_name) ASC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -142,15 +188,31 @@ class TitlaniDatabase(context: Context) :
             put("sym_key_hex", group.symmetricKeyHex)
             put("created_at", group.createdAt)
             put("unread_count", group.unreadCount)
+            put("muted", if (group.muted) 1 else 0)
+            put("has_unread_mention", if (group.hasUnreadMention) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("groups", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun setGroupMuted(groupId: String, muted: Boolean) {
+        val cv = ContentValues().apply { put("muted", if (muted) 1 else 0) }
+        writableDatabase.update("groups", cv, "id = ?", arrayOf(groupId))
+    }
+
+    @Synchronized
+    fun markGroupUnreadMention(groupId: String) {
+        writableDatabase.execSQL(
+            "UPDATE groups SET has_unread_mention = 1 WHERE id = ?",
+            arrayOf(groupId)
+        )
     }
 
     @Synchronized
     fun getAllGroups(): List<GroupInfo> {
         val list = mutableListOf<GroupInfo>()
         readableDatabase.rawQuery(
-            "SELECT id, name, sym_key_hex, created_at, unread_count FROM groups ORDER BY created_at DESC",
+            "SELECT id, name, sym_key_hex, created_at, unread_count, muted, has_unread_mention FROM groups ORDER BY created_at DESC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -160,7 +222,9 @@ class TitlaniDatabase(context: Context) :
                         name = c.getString(1),
                         symmetricKeyHex = c.getString(2),
                         createdAt = c.getLong(3),
-                        unreadCount = c.getInt(4)
+                        unreadCount = c.getInt(4),
+                        muted = c.getInt(5) == 1,
+                        hasUnreadMention = c.getInt(6) == 1
                     )
                 )
             }
@@ -179,7 +243,7 @@ class TitlaniDatabase(context: Context) :
     @Synchronized
     fun clearGroupUnread(groupId: String) {
         writableDatabase.execSQL(
-            "UPDATE groups SET unread_count = 0 WHERE id = ?",
+            "UPDATE groups SET unread_count = 0, has_unread_mention = 0 WHERE id = ?",
             arrayOf(groupId)
         )
     }
@@ -295,11 +359,55 @@ class TitlaniDatabase(context: Context) :
         writableDatabase.delete("contact_requests", "id = ?", arrayOf(requestId))
     }
 
+    // --- Persistencia de cola DTN para sobrevivir reinicios ---
+
+    @Synchronized
+    fun saveQueuedPacket(packet: MeshPacket, isPendingOutgoing: Boolean) {
+        val json = String(MeshPacketCodec.encode(packet), StandardCharsets.UTF_8)
+        val cv = ContentValues().apply {
+            put("packet_id", packet.id)
+            put("is_pending_outgoing", if (isPendingOutgoing) 1 else 0)
+            put("is_important", if (packet.isImportant) 1 else 0)
+            put("created_at", packet.createdAt)
+            put("packet_json", json)
+        }
+        writableDatabase.insertWithOnConflict("mesh_queue", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun deleteQueuedPacket(packetId: String) {
+        writableDatabase.delete("mesh_queue", "packet_id = ?", arrayOf(packetId))
+    }
+
+    @Synchronized
+    fun clearQueuedPackets() {
+        writableDatabase.delete("mesh_queue", null, null)
+    }
+
+    @Synchronized
+    fun loadQueuedPackets(): Pair<List<MeshPacket>, List<MeshPacket>> {
+        val relay = mutableListOf<MeshPacket>()
+        val pending = mutableListOf<MeshPacket>()
+        readableDatabase.rawQuery(
+            "SELECT is_pending_outgoing, packet_json FROM mesh_queue ORDER BY created_at ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val isPending = c.getInt(0) == 1
+                val json = c.getString(1)
+                val pkt = MeshPacketCodec.decode(json.toByteArray(StandardCharsets.UTF_8)) ?: continue
+                if (isPending) pending.add(pkt) else relay.add(pkt)
+            }
+        }
+        return relay to pending
+    }
+
     @Synchronized
     fun wipeAllData() {
         writableDatabase.delete("messages", null, null)
         writableDatabase.delete("contacts", null, null)
         writableDatabase.delete("groups", null, null)
         writableDatabase.delete("contact_requests", null, null)
+        writableDatabase.delete("mesh_queue", null, null)
     }
 }

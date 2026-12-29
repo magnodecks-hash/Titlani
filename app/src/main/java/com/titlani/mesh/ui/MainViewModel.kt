@@ -1,11 +1,6 @@
 package com.titlani.mesh.ui
 
 import android.app.Application
-import android.media.RingtoneManager
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.titlani.mesh.TitlaniApp
@@ -19,6 +14,7 @@ import com.titlani.mesh.model.GroupInfo
 import com.titlani.mesh.model.LocalIdentity
 import com.titlani.mesh.model.MeshPacket
 import com.titlani.mesh.model.MessageStatus
+import com.titlani.mesh.model.NearbyDiscoverableUser
 import com.titlani.mesh.model.PacketType
 import com.titlani.mesh.model.PendingContactRequest
 import kotlinx.coroutines.Dispatchers
@@ -37,8 +33,12 @@ data class TitlaniUiState(
     val messages: List<ChatMessage> = emptyList(),
     val pendingRequests: List<PendingContactRequest> = emptyList(),
     val nearbyPeers: Int = 0,
-    val relayQueueCount: Int = 0,
+    val blePeersCount: Int = 0,
+    val wifiPeersCount: Int = 0,
+    val bleActive: Boolean = false,
     val pendingOutgoingCount: Int = 0,
+    val discoverableRemainingSec: Int = 0,
+    val nearbyDiscoverableUsers: List<NearbyDiscoverableUser> = emptyList(),
     val openContactId: String? = null,
     val openGroupId: String? = null,
     val toastMessage: String? = null
@@ -50,6 +50,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = app.preferencesStore
     private val db = app.database
     private val router = app.meshRouter
+    private val engine = app.meshEngine
 
     private val _uiState = MutableStateFlow(
         TitlaniUiState(
@@ -65,24 +66,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             combine(
                 app.bleMeshManager.nearbyPeerCount,
-                app.wifiDirectManager.wifiPeersCount
-            ) { ble, wifi -> maxOf(ble, wifi) }.collect { peers ->
+                app.wifiDirectManager.wifiPeersCount,
+                app.bleMeshManager.isRunning,
+                app.bleMeshManager.discoverableRemainingSec,
+                app.bleMeshManager.discoverableUsers
+            ) { bleCount, wifiCount, bleRunning, discSec, discUsers ->
+                RadioSnapshot(bleCount, wifiCount, bleRunning, discSec, discUsers)
+            }.collect { snap ->
                 _uiState.update {
                     it.copy(
-                        nearbyPeers = peers,
-                        relayQueueCount = router.relayQueueSize(),
-                        pendingOutgoingCount = router.pendingOutgoingSize()
+                        nearbyPeers = maxOf(snap.bleCount, snap.wifiCount),
+                        blePeersCount = snap.bleCount,
+                        wifiPeersCount = snap.wifiCount,
+                        bleActive = snap.bleRunning,
+                        pendingOutgoingCount = router.pendingOutgoingSize(),
+                        discoverableRemainingSec = snap.discSec,
+                        nearbyDiscoverableUsers = snap.discUsers
                     )
                 }
             }
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            app.incomingPackets.collect { packet ->
-                handleIncomingMeshPacket(packet)
+        // Escucha cambios en SQLite producidos por MeshEngine en segundo plano
+        viewModelScope.launch {
+            engine.dataVersion.collect {
+                reloadLocalData()
             }
         }
     }
+
+    private data class RadioSnapshot(
+        val bleCount: Int,
+        val wifiCount: Int,
+        val bleRunning: Boolean,
+        val discSec: Int,
+        val discUsers: List<NearbyDiscoverableUser>
+    )
 
     private fun reloadLocalData() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -96,7 +115,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     groups = groups,
                     messages = messages,
                     pendingRequests = requests,
-                    relayQueueCount = router.relayQueueSize(),
                     pendingOutgoingCount = router.pendingOutgoingSize()
                 )
             }
@@ -107,7 +125,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(toastMessage = null) }
     }
 
-    private fun showToast(msg: String) {
+    fun showToast(msg: String) {
         _uiState.update { it.copy(toastMessage = msg) }
     }
 
@@ -142,7 +160,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(settings = updated) }
     }
 
+    fun setDiscoverable(enabled: Boolean) {
+        app.bleMeshManager.setDiscoverable(enabled) {
+            val id = prefs.getOrCreateIdentity()
+            id.displayName to id.directKey
+        }
+    }
+
+    fun setDiscoveringNearby(enabled: Boolean) {
+        app.bleMeshManager.setDiscoveringNearby(enabled) {
+            prefs.getOrCreateIdentity().directKey
+        }
+    }
+
+    fun addDiscoveredUser(user: NearbyDiscoverableUser): Boolean {
+        return addContactFromKey(user.directKey, user.displayName)
+    }
+
     fun openContact(contactId: String?) {
+        engine.activeConversationId = contactId
         _uiState.update { it.copy(openContactId = contactId, openGroupId = null) }
         if (contactId != null) {
             viewModelScope.launch(Dispatchers.IO) {
@@ -153,6 +189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openGroup(groupId: String?) {
+        engine.activeConversationId = groupId
         _uiState.update { it.copy(openGroupId = groupId, openContactId = null) }
         if (groupId != null) {
             viewModelScope.launch(Dispatchers.IO) {
@@ -185,6 +222,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    fun renameContact(contactId: String, newName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.renameContact(contactId, newName)
+            reloadLocalData()
+        }
+    }
+
+    fun deleteContact(contactId: String) {
+        val s = stringsFor(_uiState.value.settings.language)
+        if (_uiState.value.openContactId == contactId) {
+            engine.activeConversationId = null
+            _uiState.update { it.copy(openContactId = null) }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            db.deleteContact(contactId)
+            reloadLocalData()
+        }
+        showToast(s.contactDeletedToast)
+    }
+
+    /**
+     * Borra solo los mensajes del chat privado, manteniendo guardado el contacto.
+     */
+    fun clearDirectChat(contactId: String) {
+        val s = stringsFor(_uiState.value.settings.language)
+        viewModelScope.launch(Dispatchers.IO) {
+            db.clearDirectChatMessages(contactId)
+            reloadLocalData()
+        }
+        openContact(null)
+        showToast(s.chatDeletedToast)
+    }
+
     fun createGroup(name: String) {
         val group = CryptoEngine.generateNewGroup(name)
         viewModelScope.launch(Dispatchers.IO) {
@@ -202,6 +272,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    fun toggleGroupMuted(group: GroupInfo) {
+        val nextMuted = !group.muted
+        val s = stringsFor(_uiState.value.settings.language)
+        viewModelScope.launch(Dispatchers.IO) {
+            db.setGroupMuted(group.id, nextMuted)
+            reloadLocalData()
+        }
+        showToast(if (nextMuted) s.muteGroupToast else s.unmuteGroupToast)
+    }
+
     fun sendDirectMessage(contact: Contact, text: String, isImportant: Boolean) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -214,7 +294,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 identity.x25519PrivateHex,
                 contact.x25519PublicHex
             )
-            // Payload cifrado incluye remitente + texto para evitar suplantacion
             val innerPayload = "${identity.directKey}\n${identity.displayName}\n$clean"
             val blob = CryptoEngine.encryptAesGcm(sharedKey, innerPayload, associatedData = packetId)
             val signature = CryptoEngine.signEd25519(
@@ -226,7 +305,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 type = PacketType.DIRECT_MESSAGE,
                 recipientHash = CryptoEngine.routingHash(contact.id),
                 senderPseudoId = CryptoEngine.routingHash(identity.directKey),
-                senderName = "", // No exponer nombre en claro en el paquete mesh
+                senderName = "",
                 payloadBase64 = blob.ciphertextBase64,
                 nonceBase64 = blob.nonceBase64,
                 ephemeralPubHex = "",
@@ -267,7 +346,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch(Dispatchers.IO) {
             val packetId = CryptoEngine.randomPacketId()
-            // Seudonimo por grupo: jamas revela la llave directa tit1_...
             val myGroupPseudo = CryptoEngine.deriveGroupPseudonym(identity, group.id)
             val symKey = group.symmetricKeyHex.fromHex()
             val innerPayload = "${identity.displayName}\n$clean"
@@ -278,7 +356,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 type = PacketType.GROUP_MESSAGE,
                 recipientHash = CryptoEngine.routingHash(group.id),
                 senderPseudoId = myGroupPseudo,
-                senderName = "", // Nombre va cifrado dentro del grupo
+                senderName = "",
                 payloadBase64 = blob.ciphertextBase64,
                 nonceBase64 = blob.nonceBase64,
                 ephemeralPubHex = "",
@@ -310,11 +388,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Solicitud privada desde un grupo para agregar a otro miembro como contacto directo.
-     * Genera una llave X25519 efimera de un solo uso para que la aceptacion viaje cifrada
-     * exclusivamente para el solicitante.
-     */
     fun sendGroupContactRequest(group: GroupInfo, targetPseudoId: String, targetDisplayName: String) {
         val identity = _uiState.value.identity
         val settings = _uiState.value.settings
@@ -383,7 +456,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            // Responder con nuestra llave directa cifrada EXCLUSIVAMENTE para la llave efimera del solicitante
             val acceptEphemeral = CryptoEngine.generateEphemeralX25519()
             val shared = CryptoEngine.deriveSharedSecret(
                 acceptEphemeral.privateHex,
@@ -396,7 +468,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 id = CryptoEngine.randomPacketId(),
                 type = PacketType.CONTACT_ACCEPT,
                 recipientHash = CryptoEngine.routingHash(request.fromPseudoId),
-                senderPseudoId = request.id, // Referencia al ID de solicitud original
+                senderPseudoId = request.id,
                 senderName = "",
                 payloadBase64 = replyBlob.ciphertextBase64,
                 nonceBase64 = replyBlob.nonceBase64,
@@ -429,6 +501,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             router.clearAll()
             val newIdentity = prefs.resetAllAndRegenerateIdentity()
             val currentLang = _uiState.value.settings.language
+            engine.activeConversationId = null
             _uiState.update {
                 it.copy(
                     identity = newIdentity,
@@ -438,226 +511,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pendingRequests = emptyList(),
                     openContactId = null,
                     openGroupId = null,
-                    relayQueueCount = 0,
                     pendingOutgoingCount = 0,
                     toastMessage = stringsFor(currentLang).wipedToast
                 )
-            }
-        }
-    }
-
-    private fun handleIncomingMeshPacket(packet: MeshPacket) {
-        val identity = _uiState.value.identity
-        val settings = _uiState.value.settings
-        val myDirectHash = CryptoEngine.routingHash(identity.directKey)
-        val groups = db.getAllGroups()
-        val myGroupPseudos = groups.associateBy { CryptoEngine.routingHash(CryptoEngine.deriveGroupPseudonym(identity, it.id)) }
-        val groupByHash = groups.associateBy { CryptoEngine.routingHash(it.id) }
-
-        val isForMe = when (packet.type) {
-            PacketType.DIRECT_MESSAGE -> packet.recipientHash == myDirectHash
-            PacketType.GROUP_MESSAGE -> groupByHash.containsKey(packet.recipientHash)
-            PacketType.CONTACT_REQUEST -> myGroupPseudos.containsKey(packet.recipientHash)
-            PacketType.CONTACT_ACCEPT -> myGroupPseudos.containsKey(packet.recipientHash)
-            PacketType.DELIVERY_ACK -> packet.recipientHash == myDirectHash
-        }
-
-        val isNew = router.onPacketReceived(packet, isForMe = isForMe)
-        if (!isNew) return
-
-        when (packet.type) {
-            PacketType.DELIVERY_ACK -> {
-                if (packet.ackTargetId.isNotEmpty()) {
-                    db.updateMessageStatus(packet.ackTargetId, MessageStatus.DELIVERED)
-                    router.markDelivered(packet.ackTargetId)
-                    reloadLocalData()
-                }
-            }
-
-            PacketType.DIRECT_MESSAGE -> {
-                if (!isForMe) return
-                val contacts = db.getAllContacts()
-                val senderContact = contacts.firstOrNull {
-                    CryptoEngine.routingHash(it.id) == packet.senderPseudoId
-                } ?: return
-
-                val validSig = CryptoEngine.verifyEd25519(
-                    senderContact.ed25519PublicHex,
-                    "${packet.id}|${packet.payloadBase64}|${packet.nonceBase64}",
-                    packet.signatureHex
-                )
-                if (!validSig) return
-
-                val sharedKey = CryptoEngine.deriveSharedSecret(
-                    identity.x25519PrivateHex,
-                    senderContact.x25519PublicHex
-                )
-                val decrypted = CryptoEngine.decryptAesGcm(
-                    sharedKey,
-                    packet.payloadBase64,
-                    packet.nonceBase64,
-                    associatedData = packet.id
-                ) ?: return
-
-                val lines = decrypted.split("\n", limit = 3)
-                val text = if (lines.size == 3) lines[2] else decrypted
-
-                db.insertMessage(
-                    ChatMessage(
-                        id = packet.id,
-                        conversationId = senderContact.id,
-                        isGroup = false,
-                        senderName = senderContact.displayName,
-                        senderPseudoId = senderContact.id,
-                        text = text,
-                        timestamp = packet.createdAt,
-                        isOutgoing = false,
-                        hopsUsed = packet.hops,
-                        status = MessageStatus.DELIVERED,
-                        isImportant = packet.isImportant
-                    )
-                )
-                if (_uiState.value.openContactId != senderContact.id) {
-                    db.incrementContactUnread(senderContact.id)
-                }
-
-                // Enviar confirmacion ACK cifrada/firmada de regreso para limpiar buzones intermedios
-                val ackPacket = MeshPacket(
-                    id = CryptoEngine.randomPacketId(),
-                    type = PacketType.DELIVERY_ACK,
-                    recipientHash = packet.senderPseudoId,
-                    senderPseudoId = myDirectHash,
-                    senderName = "",
-                    payloadBase64 = "",
-                    nonceBase64 = "",
-                    ephemeralPubHex = "",
-                    signatureHex = "",
-                    ttl = settings.maxHops,
-                    hops = 0,
-                    createdAt = System.currentTimeMillis(),
-                    isImportant = true,
-                    ackTargetId = packet.id
-                )
-                router.enqueueOwnOutgoing(ackPacket)
-                app.bleMeshManager.triggerImmediateSync()
-                notifyIncomingIfEnabled()
-                reloadLocalData()
-            }
-
-            PacketType.GROUP_MESSAGE -> {
-                val group = groupByHash[packet.recipientHash] ?: return
-                val decrypted = CryptoEngine.decryptAesGcm(
-                    group.symmetricKeyHex.fromHex(),
-                    packet.payloadBase64,
-                    packet.nonceBase64,
-                    associatedData = group.id
-                ) ?: return
-                val lines = decrypted.split("\n", limit = 2)
-                val senderName = if (lines.size == 2) lines[0] else "Miembro"
-                val text = if (lines.size == 2) lines[1] else decrypted
-
-                db.insertMessage(
-                    ChatMessage(
-                        id = packet.id,
-                        conversationId = group.id,
-                        isGroup = true,
-                        senderName = senderName,
-                        senderPseudoId = packet.senderPseudoId,
-                        text = text,
-                        timestamp = packet.createdAt,
-                        isOutgoing = false,
-                        hopsUsed = packet.hops,
-                        status = MessageStatus.DELIVERED,
-                        isImportant = packet.isImportant
-                    )
-                )
-                if (_uiState.value.openGroupId != group.id) {
-                    db.incrementGroupUnread(group.id)
-                }
-                notifyIncomingIfEnabled()
-                reloadLocalData()
-            }
-
-            PacketType.CONTACT_REQUEST -> {
-                val group = myGroupPseudos[packet.recipientHash] ?: return
-                val myGroupPseudo = CryptoEngine.deriveGroupPseudonym(identity, group.id)
-                val decrypted = CryptoEngine.decryptAesGcm(
-                    group.symmetricKeyHex.fromHex(),
-                    packet.payloadBase64,
-                    packet.nonceBase64,
-                    associatedData = myGroupPseudo
-                ) ?: return
-                val lines = decrypted.split("\n")
-                if (lines.size < 4) return
-
-                db.insertContactRequest(
-                    PendingContactRequest(
-                        id = packet.id,
-                        groupId = group.id,
-                        groupName = group.name,
-                        fromName = lines[3].trim().ifEmpty { "Usuario" },
-                        fromPseudoId = packet.senderPseudoId,
-                        requesterEphemeralX25519Hex = packet.ephemeralPubHex,
-                        encryptedPayloadBase64 = packet.payloadBase64,
-                        nonceBase64 = packet.nonceBase64,
-                        createdAt = packet.createdAt
-                    )
-                )
-                notifyIncomingIfEnabled()
-                reloadLocalData()
-            }
-
-            PacketType.CONTACT_ACCEPT -> {
-                if (!isForMe) return
-                val originalReqId = packet.senderPseudoId
-                val ephemeralPriv = prefs.consumeOutgoingContactRequestEphemeral(originalReqId) ?: return
-                val shared = CryptoEngine.deriveSharedSecret(ephemeralPriv, packet.ephemeralPubHex)
-                val decrypted = CryptoEngine.decryptAesGcm(
-                    shared,
-                    packet.payloadBase64,
-                    packet.nonceBase64,
-                    associatedData = originalReqId
-                ) ?: return
-                val lines = decrypted.split("\n")
-                if (lines.size < 2) return
-                val parsed = CryptoEngine.parseDirectKey(lines[0]) ?: return
-                val name = lines[1].trim().ifEmpty { "Contacto" }
-
-                db.upsertContact(
-                    Contact(
-                        id = parsed.directKey,
-                        displayName = name,
-                        ed25519PublicHex = parsed.ed25519PublicHex,
-                        x25519PublicHex = parsed.x25519PublicHex,
-                        addedAt = System.currentTimeMillis()
-                    )
-                )
-                notifyIncomingIfEnabled()
-                reloadLocalData()
-            }
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun notifyIncomingIfEnabled() {
-        if (!_uiState.value.settings.soundEnabled) return
-        runCatching {
-            val context = getApplication<Application>()
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            RingtoneManager.getRingtone(context, uri)?.play()
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = context.getSystemService(android.content.Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-                vm?.defaultVibrator?.vibrate(
-                    VibrationEffect.createOneShot(90L, VibrationEffect.DEFAULT_AMPLITUDE)
-                )
-            } else {
-                val vib = context.getSystemService(android.content.Context.VIBRATOR_SERVICE) as? Vibrator
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vib?.vibrate(VibrationEffect.createOneShot(90L, VibrationEffect.DEFAULT_AMPLITUDE))
-                } else {
-                    vib?.vibrate(90L)
-                }
             }
         }
     }

@@ -54,6 +54,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.titlani.mesh.R
+import com.titlani.mesh.crypto.CryptoEngine
 import com.titlani.mesh.model.AppLanguage
 import com.titlani.mesh.ui.theme.AmberImportant
 import com.titlani.mesh.ui.theme.EmeraldOk
@@ -215,16 +216,23 @@ fun TitlaniRootScreen(
                         messages = state.messages.filter { !it.isGroup && it.conversationId == openContact.id },
                         strings = s,
                         onBack = { viewModel.openContact(null) },
-                        onSend = { text, important -> viewModel.sendDirectMessage(openContact, text, important) }
+                        onSend = { text, important -> viewModel.sendDirectMessage(openContact, text, important) },
+                        onDeleteChat = { viewModel.clearDirectChat(openContact.id) }
                     )
                 }
                 openGroup != null -> {
+                    val myGroupPseudo = remember(state.identity.ed25519PrivateHex, openGroup.id) {
+                        CryptoEngine.deriveGroupPseudonym(state.identity, openGroup.id)
+                    }
                     GroupChatThreadScreen(
                         group = openGroup,
+                        myDisplayName = state.identity.displayName,
+                        myGroupPseudo = myGroupPseudo,
                         messages = state.messages.filter { it.isGroup && it.conversationId == openGroup.id },
                         strings = s,
                         onBack = { viewModel.openGroup(null) },
                         onSend = { text, important -> viewModel.sendGroupMessage(openGroup, text, important) },
+                        onToggleMute = { viewModel.toggleGroupMuted(openGroup) },
                         onRequestDirectContact = { pseudoId, displayName ->
                             viewModel.sendGroupContactRequest(openGroup, pseudoId, displayName)
                         }
@@ -258,9 +266,19 @@ fun TitlaniRootScreen(
                         color = if (hasMeshPermissions && isBluetoothEnabled) EmeraldOk else AmberImportant,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(s.meshPeersCount(state.nearbyPeers), color = NeonBlue, fontWeight = FontWeight.SemiBold)
-                    Text(s.meshRelayCount(state.relayQueueCount), color = TextPrimary)
-                    Text(s.meshPendingCount(state.pendingOutgoingCount), color = TextPrimary)
+                    Text(
+                        text = s.bleStatusLine(state.bleActive && isBluetoothEnabled, state.blePeersCount),
+                        color = NeonBlue,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = s.wifiStatusLine(state.settings.wifiDirectEnabled, state.wifiPeersCount),
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = s.meshPendingCount(state.pendingOutgoingCount),
+                        color = TextSecondary
+                    )
                     if (!hasMeshPermissions) {
                         Button(
                             onClick = {
@@ -357,7 +375,6 @@ private fun TitlaniTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Logo oficial Titlani + nombre
         Row(verticalAlignment = Alignment.CenterVertically) {
             Image(
                 painter = painterResource(id = R.drawable.titlani_logo),
@@ -377,12 +394,10 @@ private fun TitlaniTopBar(
             )
         }
 
-        // Boton rapido de idioma ES | EN + estado de red cercana
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Boton de 1 toque ES | EN
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
@@ -411,7 +426,6 @@ private fun TitlaniTopBar(
                 )
             }
 
-            // Pill de celulares cercanos
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))

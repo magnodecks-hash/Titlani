@@ -66,6 +66,7 @@ class PreferencesStore(context: Context) {
             maxHops = prefs.getInt(KEY_MAX_HOPS, 25).coerceIn(5, 100),
             relayStorageMb = prefs.getInt(KEY_RELAY_MB, 50).coerceIn(10, 250),
             soundEnabled = prefs.getBoolean(KEY_SOUND, true),
+            notificationPreview = prefs.getBoolean(KEY_NOTIF_PREVIEW, true),
             largeText = prefs.getBoolean(KEY_LARGE_TEXT, false)
         )
     }
@@ -79,6 +80,7 @@ class PreferencesStore(context: Context) {
             .putInt(KEY_MAX_HOPS, settings.maxHops)
             .putInt(KEY_RELAY_MB, settings.relayStorageMb)
             .putBoolean(KEY_SOUND, settings.soundEnabled)
+            .putBoolean(KEY_NOTIF_PREVIEW, settings.notificationPreview)
             .putBoolean(KEY_LARGE_TEXT, settings.largeText)
             .apply()
     }
@@ -118,6 +120,7 @@ class PreferencesStore(context: Context) {
         private const val KEY_MAX_HOPS = "max_hops"
         private const val KEY_RELAY_MB = "relay_storage_mb"
         private const val KEY_SOUND = "sound_enabled"
+        private const val KEY_NOTIF_PREVIEW = "notification_preview"
         private const val KEY_LARGE_TEXT = "large_text"
     }
 }

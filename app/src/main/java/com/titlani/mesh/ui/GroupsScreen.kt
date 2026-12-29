@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
@@ -54,10 +56,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.titlani.mesh.mesh.MeshEngine
 import com.titlani.mesh.model.ChatMessage
 import com.titlani.mesh.model.GroupInfo
 import com.titlani.mesh.qr.QrGenerator
 import com.titlani.mesh.qr.QrScannerDialogContent
+import com.titlani.mesh.ui.theme.AmberImportant
 import com.titlani.mesh.ui.theme.DangerRed
 import com.titlani.mesh.ui.theme.EmeraldOk
 import com.titlani.mesh.ui.theme.NeonBlue
@@ -161,7 +165,11 @@ fun GroupsScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(SlateCard)
-                            .border(1.dp, SlateBorder, RoundedCornerShape(16.dp))
+                            .border(
+                                1.dp,
+                                if (group.hasUnreadMention) NeonBlue else SlateBorder,
+                                RoundedCornerShape(16.dp)
+                            )
                             .clickable { viewModel.openGroup(group.id) }
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -178,15 +186,44 @@ fun GroupsScreen(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = group.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (group.hasUnreadMention) {
+                                    Text(
+                                        text = "@",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = ObsidianBg,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(NeonBlue)
+                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                                if (group.muted) {
+                                    Text(
+                                        text = strings.mutedBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AmberImportant
+                                    )
+                                }
+                            }
                             Text(
-                                text = group.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (lastMsg != null) "${lastMsg.senderName}: ${lastMsg.text}" else strings.groupPrivacyNotice,
+                                text = if (lastMsg != null) {
+                                    "${lastMsg.senderName} · ${MeshEngine.shortGroupTag(lastMsg.senderPseudoId)}: ${lastMsg.text}"
+                                } else {
+                                    strings.groupPrivacyNotice
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                                 maxLines = 1,
@@ -197,16 +234,28 @@ fun GroupsScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(NeonBlue)
+                                    .background(if (group.muted) SlateBorder else NeonBlue)
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                             ) {
                                 Text(
                                     text = group.unreadCount.toString(),
-                                    color = ObsidianBg,
+                                    color = if (group.muted) TextPrimary else ObsidianBg,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.toggleGroupMuted(group) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (group.muted) Icons.Default.NotificationsOff else Icons.Default.NotificationsActive,
+                                contentDescription = strings.mutedBadge,
+                                tint = if (group.muted) AmberImportant else TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
@@ -320,16 +369,20 @@ fun GroupsScreen(
 @Composable
 fun GroupChatThreadScreen(
     group: GroupInfo,
+    myDisplayName: String,
+    myGroupPseudo: String,
     messages: List<ChatMessage>,
     strings: AppStrings,
     onBack: () -> Unit,
     onSend: (String, Boolean) -> Unit,
+    onToggleMute: () -> Unit,
     onRequestDirectContact: (pseudoId: String, displayName: String) -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
     var isImportant by remember { mutableStateOf(false) }
     var showInviteQr by remember { mutableStateOf(false) }
-    var targetMember by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var selectedMember by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var confirmRequestMember by remember { mutableStateOf<Pair<String, String>?>(null) }
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
 
@@ -367,6 +420,13 @@ fun GroupChatThreadScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            IconButton(onClick = onToggleMute) {
+                Icon(
+                    imageVector = if (group.muted) Icons.Default.NotificationsOff else Icons.Default.NotificationsActive,
+                    contentDescription = strings.mutedBadge,
+                    tint = if (group.muted) AmberImportant else TextSecondary
+                )
+            }
             IconButton(onClick = { showInviteQr = true }) {
                 Icon(Icons.Default.QrCode2, contentDescription = "QR", tint = NeonBlue)
             }
@@ -392,12 +452,15 @@ fun GroupChatThreadScreen(
             contentPadding = PaddingValues(vertical = 8.dp)
         ) {
             items(messages, key = { it.id }) { msg ->
+                val mentionedMe = !msg.isOutgoing &&
+                    MeshEngine.isMentioningUser(msg.text, myDisplayName, myGroupPseudo)
                 MessageBubble(
                     message = msg,
                     strings = strings,
                     showSenderName = true,
+                    isMentioningMe = mentionedMe,
                     onSenderClick = if (!msg.isOutgoing && msg.senderPseudoId.isNotEmpty()) {
-                        { targetMember = msg.senderPseudoId to msg.senderName }
+                        { selectedMember = msg.senderPseudoId to msg.senderName }
                     } else null
                 )
             }
@@ -463,10 +526,52 @@ fun GroupChatThreadScreen(
         )
     }
 
-    val pendingTarget = targetMember
+    // Menu de opciones al tocar el nombre de un miembro: Mencionar (@) o Solicitar chat privado
+    val chosen = selectedMember
+    if (chosen != null) {
+        val shortTag = MeshEngine.shortGroupTag(chosen.first)
+        AlertDialog(
+            onDismissRequest = { selectedMember = null },
+            containerColor = SlateCard,
+            title = {
+                Text(strings.memberActionTitle("${chosen.second} · $shortTag"), color = TextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            val mentionToken = "@${chosen.second} $shortTag "
+                            draft = if (draft.isBlank()) mentionToken else "$draft $mentionToken"
+                            selectedMember = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonBlue, contentColor = ObsidianBg),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(strings.mentionAction, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            confirmRequestMember = chosen
+                            selectedMember = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(strings.requestPrivateAction, color = NeonBlue, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            confirmButton = {
+                OutlinedButton(onClick = { selectedMember = null }) {
+                    Text(strings.cancel, color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    val pendingTarget = confirmRequestMember
     if (pendingTarget != null) {
         AlertDialog(
-            onDismissRequest = { targetMember = null },
+            onDismissRequest = { confirmRequestMember = null },
             containerColor = SlateCard,
             title = {
                 Text(strings.requestDirectContactTitle(pendingTarget.second), color = TextPrimary, fontWeight = FontWeight.Bold)
@@ -478,7 +583,7 @@ fun GroupChatThreadScreen(
                 Button(
                     onClick = {
                         onRequestDirectContact(pendingTarget.first, pendingTarget.second)
-                        targetMember = null
+                        confirmRequestMember = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = NeonBlue, contentColor = ObsidianBg)
                 ) {
@@ -486,7 +591,7 @@ fun GroupChatThreadScreen(
                 }
             },
             dismissButton = {
-                OutlinedButton(onClick = { targetMember = null }) {
+                OutlinedButton(onClick = { confirmRequestMember = null }) {
                     Text(strings.cancel, color = TextSecondary)
                 }
             }

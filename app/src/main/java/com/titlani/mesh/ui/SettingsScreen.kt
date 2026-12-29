@@ -17,10 +17,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -35,15 +38,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.titlani.mesh.R
 import com.titlani.mesh.model.AppLanguage
+import com.titlani.mesh.qr.QrGenerator
+import com.titlani.mesh.ui.theme.AmberImportant
 import com.titlani.mesh.ui.theme.DangerRed
 import com.titlani.mesh.ui.theme.EmeraldOk
 import com.titlani.mesh.ui.theme.NeonBlue
@@ -65,6 +72,11 @@ fun SettingsScreen(
     val clipboard = LocalClipboardManager.current
     var showWipeConfirm by remember { mutableStateOf(false) }
     var copiedBackup by remember { mutableStateOf(false) }
+    var showAboutDetails by remember { mutableStateOf(false) }
+    var showSupportModal by remember { mutableStateOf(false) }
+    var showDiscoveryDialog by remember { mutableStateOf(false) }
+
+    val isDiscoverable = state.discoverableRemainingSec > 0
 
     Column(
         modifier = Modifier
@@ -95,7 +107,7 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Red Mesh sin internet
+        // 2. Red Mesh sin internet (mantiene diseno actual + Ser descubierto / Descubrir)
         SettingsCard(title = strings.radioSectionTitle) {
             ToggleRow(
                 title = strings.repeaterTitle,
@@ -110,6 +122,26 @@ fun SettingsScreen(
                 checked = settings.wifiDirectEnabled,
                 onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(wifiDirectEnabled = enabled) } }
             )
+            HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 10.dp))
+            ToggleRow(
+                title = strings.beDiscoverableTitle,
+                description = if (isDiscoverable) {
+                    strings.discoverableCountdown(state.discoverableRemainingSec)
+                } else {
+                    strings.beDiscoverableDesc
+                },
+                checked = isDiscoverable,
+                onCheckedChange = { viewModel.setDiscoverable(it) }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { showDiscoveryDialog = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.BluetoothSearching, contentDescription = null, tint = NeonBlue, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(strings.discoverNearbyTitle, color = NeonBlue, fontWeight = FontWeight.Bold)
+            }
             HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 10.dp))
             Text(strings.maxHopsTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             Text(strings.maxHopsDesc, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
@@ -154,13 +186,20 @@ fun SettingsScreen(
             )
         }
 
-        // 4. Accesibilidad (ages 5-80)
+        // 4. Accesibilidad y notificaciones
         SettingsCard(title = strings.accessibilitySectionTitle) {
             ToggleRow(
                 title = strings.soundTitle,
                 description = strings.soundDesc,
                 checked = settings.soundEnabled,
                 onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(soundEnabled = enabled) } }
+            )
+            HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 10.dp))
+            ToggleRow(
+                title = strings.notifPreviewTitle,
+                description = strings.notifPreviewDesc,
+                checked = settings.notificationPreview,
+                onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(notificationPreview = enabled) } }
             )
             HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 10.dp))
             ToggleRow(
@@ -197,7 +236,7 @@ fun SettingsScreen(
             }
         }
 
-        // 6. Acerca de / About — con logo Titlani y credito a Munchi El Travieso
+        // 6. Acerca de / About — vista compacta con Leer mas / Cerrar + Apoyar este proyecto
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -266,6 +305,42 @@ fun SettingsScreen(
                 }
             }
 
+            if (showAboutDetails) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SlateElevated)
+                        .border(1.dp, SlateBorder, RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = strings.aboutTechTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = NeonBlue,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = strings.aboutTechBody,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = { showAboutDetails = !showAboutDetails },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (showAboutDetails) strings.close else strings.readMore,
+                    color = NeonBlue,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
             HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 4.dp))
 
             Text(
@@ -279,9 +354,102 @@ fun SettingsScreen(
                 fontWeight = FontWeight.ExtraBold,
                 color = NeonBlue
             )
+
+            Spacer(modifier = Modifier.height(2.dp))
+            Button(
+                onClick = { showSupportModal = true },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AmberImportant.copy(alpha = 0.18f),
+                    contentColor = AmberImportant
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, AmberImportant.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+            ) {
+                Text(strings.supportProjectBtn, fontWeight = FontWeight.Bold)
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    if (showDiscoveryDialog) {
+        CameraFreeDiscoveryDialog(
+            state = state,
+            strings = strings,
+            viewModel = viewModel,
+            onDismiss = { showDiscoveryDialog = false }
+        )
+    }
+
+    if (showSupportModal) {
+        val btcQr = remember {
+            QrGenerator.generateBitmap("bitcoin:$TITLANI_BITCOIN_ADDRESS", 520)
+        }
+        AlertDialog(
+            onDismissRequest = { showSupportModal = false },
+            containerColor = SlateCard,
+            title = {
+                Text(strings.supportModalTitle, color = TextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = strings.supportModalBody,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    if (btcQr != null) {
+                        Image(
+                            bitmap = btcQr.asImageBitmap(),
+                            contentDescription = "Bitcoin QR",
+                            modifier = Modifier
+                                .size(190.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(2.dp, NeonBlue, RoundedCornerShape(14.dp))
+                        )
+                    }
+                    Text(
+                        text = strings.bitcoinAddressLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = TITLANI_BITCOIN_ADDRESS,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = NeonBlue,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SlateElevated)
+                            .padding(10.dp)
+                    )
+                    Button(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(TITLANI_BITCOIN_ADDRESS))
+                            viewModel.showToast(strings.bitcoinCopiedToast)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = NeonBlue, contentColor = ObsidianBg),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(strings.copyBitcoinBtn, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            confirmButton = {
+                OutlinedButton(onClick = { showSupportModal = false }) {
+                    Text(strings.close, color = TextSecondary)
+                }
+            }
+        )
     }
 
     if (showWipeConfirm) {

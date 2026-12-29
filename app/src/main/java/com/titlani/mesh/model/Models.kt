@@ -71,7 +71,9 @@ data class GroupInfo(
     val name: String,
     val symmetricKeyHex: String, // Llave AES-256 (32 bytes en hex) compartida solo por el grupo
     val createdAt: Long,
-    val unreadCount: Int = 0
+    val unreadCount: Int = 0,
+    val muted: Boolean = false,
+    val hasUnreadMention: Boolean = false
 ) {
     val inviteCode: String
         get() = "titgrp_${id}_${symmetricKeyHex}_${name.replace("_", "-").take(40)}"
@@ -92,6 +94,16 @@ data class ChatMessage(
 )
 
 /**
+ * Persona cercana detectada por Bluetooth cuando tiene "Ser descubierto" encendido.
+ */
+data class NearbyDiscoverableUser(
+    val displayName: String,
+    val directKey: String,
+    val address: String,
+    val lastSeenAt: Long
+)
+
+/**
  * Solicitud privada desde un grupo comunitario para intercambiar llaves directas.
  * Solo si el destinatario acepta se revela la llave directa en forma cifrada.
  */
@@ -108,7 +120,7 @@ data class PendingContactRequest(
 )
 
 /**
- * Paquete que salta de celular en celular via Bluetooth LE / Wi-Fi Direct.
+ * Paquete que salta de celular en celular via Bluetooth LE.
  * Los nodos intermedios no pueden leer payloadBase64 y no conocen la identidad real.
  */
 data class MeshPacket(
@@ -135,5 +147,6 @@ data class AppSettings(
     val maxHops: Int = 25,
     val relayStorageMb: Int = 50,
     val soundEnabled: Boolean = true,
+    val notificationPreview: Boolean = true,
     val largeText: Boolean = false
 )

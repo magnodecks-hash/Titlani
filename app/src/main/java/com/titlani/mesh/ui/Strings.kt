@@ -421,7 +421,7 @@ val SpanishStrings = AppStrings(
     wipedToast = "Datos eliminados y nueva identidad generada",
     // About / Acerca de
     aboutSectionTitle = "Acerca de",
-    aboutVersionLine = "Versión 1.0.4 · 100% gratis",
+    aboutVersionLine = "Versión 1.4.4 · 100% gratis",
     aboutDescription = "Aplicación para comunicarse 100% bajo encriptación, sin internet, sin servidores, sin ojos sobre ti ni compañías.",
     readMore = "Leer más",
     aboutTechTitle = "Cómo funciona la tecnología Titlani",
@@ -650,7 +650,7 @@ val EnglishStrings = AppStrings(
     wipedToast = "All data wiped and fresh identity generated",
     // About / Acerca de
     aboutSectionTitle = "About",
-    aboutVersionLine = "Version 1.0.4 · 100% free",
+    aboutVersionLine = "Version 1.4.4 · 100% free",
     aboutDescription = "Built to communicate 100% encrypted — no internet, no servers, no eyes watching you, and no companies.",
     readMore = "Read more",
     aboutTechTitle = "How Titlani technology works",

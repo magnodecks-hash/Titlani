@@ -42,6 +42,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -102,7 +103,7 @@ fun TitlaniRootScreen(
     val openGroup = state.groups.firstOrNull { it.id == state.openGroupId }
     val isInConversation = openContact != null || openGroup != null
 
-    // Boton / gesto Atras de Android dentro de un chat o grupo vuelve a la lista en vez de cerrar la app
+    // 1) Boton / gesto Atras dentro de un chat o grupo vuelve a la lista
     BackHandler(enabled = isInConversation) {
         if (openContact != null) {
             viewModel.openContact(null)
@@ -111,12 +112,35 @@ fun TitlaniRootScreen(
         }
     }
 
+    // 2) Boton / gesto Atras desde Grupos, Mi ID o Ajustes lleva a Chats (Inicio); en Chats si sale de la app
+    BackHandler(enabled = !isInConversation && selectedTab != 0) {
+        selectedTab = 0
+    }
+
     val totalChatsBadge = state.contacts.sumOf { it.unreadCount } + state.pendingRequests.size
     val totalGroupsBadge = state.groups.sumOf { it.unreadCount }
 
     Scaffold(
         containerColor = ObsidianBg,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .border(1.3.dp, EmeraldOk, RoundedCornerShape(14.dp)),
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = SlateElevated,
+                    contentColor = TextPrimary
+                ) {
+                    Text(
+                        text = data.visuals.message,
+                        color = EmeraldOk,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        },
         topBar = {
             if (!isInConversation) {
                 Column(

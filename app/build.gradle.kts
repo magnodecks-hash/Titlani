@@ -13,8 +13,8 @@ android {
         // Android 5.0 (Lollipop) through Android 15+ — maximum compatibility across all modern Android phones
         minSdk = 21
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.4.4"
         multiDexEnabled = true
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

@@ -4,14 +4,15 @@ import android.app.Application
 import com.titlani.mesh.data.PreferencesStore
 import com.titlani.mesh.data.TitlaniDatabase
 import com.titlani.mesh.mesh.BleMeshManager
+import com.titlani.mesh.mesh.ClassicBluetoothBridgeManager
 import com.titlani.mesh.mesh.MeshEngine
 import com.titlani.mesh.mesh.MeshRouter
 import com.titlani.mesh.mesh.WifiDirectManager
 
 /**
- * Punto de entrada de la aplicacion Titlani (v1.0.2).
+ * Punto de entrada de la aplicacion Titlani (v1.0.3).
  * Mantiene vivos el almacenamiento local, el enrutador DTN persistente,
- * el motor de recepcion/notificaciones en segundo plano y las radios offline.
+ * el motor en segundo plano, BLE, Wi-Fi Direct y el puente Bluetooth Clasico para Titlani-Lite.
  */
 class TitlaniApp : Application() {
 
@@ -22,6 +23,8 @@ class TitlaniApp : Application() {
     lateinit var meshRouter: MeshRouter
         private set
     lateinit var bleMeshManager: BleMeshManager
+        private set
+    lateinit var classicBridgeManager: ClassicBluetoothBridgeManager
         private set
     lateinit var wifiDirectManager: WifiDirectManager
         private set
@@ -63,20 +66,35 @@ class TitlaniApp : Application() {
             }
         )
 
+        classicBridgeManager = ClassicBluetoothBridgeManager(
+            context = this,
+            router = meshRouter,
+            onPacketDecoded = { packet ->
+                meshEngine.handleIncomingPacket(packet)
+            }
+        )
+
         meshEngine = MeshEngine(
             context = this,
             prefs = preferencesStore,
             db = database,
             router = meshRouter,
-            triggerSync = { bleMeshManager.triggerImmediateSync() }
+            triggerSync = { triggerAllRadiosSync() }
         )
 
         wifiDirectManager = WifiDirectManager(
             context = this,
             onPeersChanged = {
-                bleMeshManager.triggerImmediateSync()
+                triggerAllRadiosSync()
             }
         )
+    }
+
+    fun triggerAllRadiosSync() {
+        bleMeshManager.triggerImmediateSync()
+        if (preferencesStore.loadSettings().classicBridgeEnabled) {
+            classicBridgeManager.triggerImmediateSync()
+        }
     }
 
     fun startMeshRadios() {
@@ -84,6 +102,11 @@ class TitlaniApp : Application() {
         meshRouter.repeaterEnabled = settings.repeaterEnabled
         meshRouter.updateRelaySpaceLimitBytes(settings.relayStorageMb.toLong() * 1024L * 1024L)
         bleMeshManager.start()
+        if (settings.classicBridgeEnabled) {
+            classicBridgeManager.start()
+        } else {
+            classicBridgeManager.stop()
+        }
         if (settings.wifiDirectEnabled) {
             wifiDirectManager.start()
         } else {
@@ -93,6 +116,7 @@ class TitlaniApp : Application() {
 
     fun stopMeshRadios() {
         bleMeshManager.stop()
+        classicBridgeManager.stop()
         wifiDirectManager.stop()
     }
 }

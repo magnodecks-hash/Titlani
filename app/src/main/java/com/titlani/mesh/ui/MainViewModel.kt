@@ -34,8 +34,10 @@ data class TitlaniUiState(
     val pendingRequests: List<PendingContactRequest> = emptyList(),
     val nearbyPeers: Int = 0,
     val blePeersCount: Int = 0,
+    val classicPeersCount: Int = 0,
     val wifiPeersCount: Int = 0,
     val bleActive: Boolean = false,
+    val classicBridgeActive: Boolean = false,
     val pendingOutgoingCount: Int = 0,
     val discoverableRemainingSec: Int = 0,
     val nearbyDiscoverableUsers: List<NearbyDiscoverableUser> = emptyList(),
@@ -63,31 +65,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         reloadLocalData()
 
+        val bleCombined = combine(
+            app.bleMeshManager.nearbyPeerCount,
+            app.bleMeshManager.isRunning,
+            app.bleMeshManager.discoverableRemainingSec,
+            app.bleMeshManager.discoverableUsers
+        ) { count, running, discSec, users ->
+            BleSnap(count, running, discSec, users)
+        }
+
+        val classicCombined = combine(
+            app.classicBridgeManager.nearbyPeerCount,
+            app.classicBridgeManager.isRunning,
+            app.classicBridgeManager.discoverableUsers,
+            app.wifiDirectManager.wifiPeersCount
+        ) { classicCount, classicRunning, classicUsers, wifiCount ->
+            ClassicWifiSnap(classicCount, classicRunning, classicUsers, wifiCount)
+        }
+
         viewModelScope.launch {
-            combine(
-                app.bleMeshManager.nearbyPeerCount,
-                app.wifiDirectManager.wifiPeersCount,
-                app.bleMeshManager.isRunning,
-                app.bleMeshManager.discoverableRemainingSec,
-                app.bleMeshManager.discoverableUsers
-            ) { bleCount, wifiCount, bleRunning, discSec, discUsers ->
-                RadioSnapshot(bleCount, wifiCount, bleRunning, discSec, discUsers)
-            }.collect { snap ->
+            combine(bleCombined, classicCombined) { ble, cw ->
+                ble to cw
+            }.collect { (ble, cw) ->
+                // Si el temporizador de 2 minutos de "Ser descubierto" termina, apagar tambien en el puente clasico
+                if (ble.discSec == 0) {
+                    app.classicBridgeManager.setDiscoverable(false) { "" to "" }
+                }
+
+                // Combinar usuarios descubiertos de BLE y Puente Clasico sin duplicados por directKey
+                val mergedMap = LinkedHashMap<String, NearbyDiscoverableUser>()
+                for (u in ble.users) mergedMap[u.directKey] = u
+                for (u in cw.classicUsers) {
+                    if (!mergedMap.containsKey(u.directKey)) mergedMap[u.directKey] = u
+                }
+                val mergedUsers = mergedMap.values.sortedBy { it.displayName.lowercase() }
+                val totalNearby = maxOf(ble.count + cw.classicCount, cw.wifiCount)
+
                 _uiState.update {
                     it.copy(
-                        nearbyPeers = maxOf(snap.bleCount, snap.wifiCount),
-                        blePeersCount = snap.bleCount,
-                        wifiPeersCount = snap.wifiCount,
-                        bleActive = snap.bleRunning,
+                        nearbyPeers = totalNearby,
+                        blePeersCount = ble.count,
+                        classicPeersCount = cw.classicCount,
+                        wifiPeersCount = cw.wifiCount,
+                        bleActive = ble.running,
+                        classicBridgeActive = cw.classicRunning,
                         pendingOutgoingCount = router.pendingOutgoingSize(),
-                        discoverableRemainingSec = snap.discSec,
-                        nearbyDiscoverableUsers = snap.discUsers
+                        discoverableRemainingSec = ble.discSec,
+                        nearbyDiscoverableUsers = mergedUsers
                     )
                 }
             }
         }
 
-        // Escucha cambios en SQLite producidos por MeshEngine en segundo plano
         viewModelScope.launch {
             engine.dataVersion.collect {
                 reloadLocalData()
@@ -95,12 +124,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private data class RadioSnapshot(
-        val bleCount: Int,
-        val wifiCount: Int,
-        val bleRunning: Boolean,
+    private data class BleSnap(
+        val count: Int,
+        val running: Boolean,
         val discSec: Int,
-        val discUsers: List<NearbyDiscoverableUser>
+        val users: List<NearbyDiscoverableUser>
+    )
+
+    private data class ClassicWifiSnap(
+        val classicCount: Int,
+        val classicRunning: Boolean,
+        val classicUsers: List<NearbyDiscoverableUser>,
+        val wifiCount: Int
     )
 
     private fun reloadLocalData() {
@@ -152,6 +187,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.saveSettings(updated)
         router.repeaterEnabled = updated.repeaterEnabled
         router.updateRelaySpaceLimitBytes(updated.relayStorageMb.toLong() * 1024L * 1024L)
+        if (updated.classicBridgeEnabled) {
+            app.classicBridgeManager.start()
+        } else {
+            app.classicBridgeManager.stop()
+        }
         if (updated.wifiDirectEnabled) {
             app.wifiDirectManager.start()
         } else {
@@ -160,16 +200,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(settings = updated) }
     }
 
+    fun setAppLockPin(pin: String) {
+        val s = stringsFor(_uiState.value.settings.language)
+        if (prefs.setAppLockPin(pin)) {
+            _uiState.update { it.copy(settings = prefs.loadSettings()) }
+            showToast(s.appLockEnabledToast)
+        }
+    }
+
+    fun disableAppLock() {
+        val s = stringsFor(_uiState.value.settings.language)
+        prefs.disableAppLock()
+        _uiState.update { it.copy(settings = prefs.loadSettings()) }
+        showToast(s.appLockDisabledToast)
+    }
+
     fun setDiscoverable(enabled: Boolean) {
-        app.bleMeshManager.setDiscoverable(enabled) {
+        val provider: () -> Pair<String, String> = {
             val id = prefs.getOrCreateIdentity()
             id.displayName to id.directKey
+        }
+        app.bleMeshManager.setDiscoverable(enabled, provider)
+        if (_uiState.value.settings.classicBridgeEnabled) {
+            app.classicBridgeManager.setDiscoverable(enabled, provider)
+        } else {
+            app.classicBridgeManager.setDiscoverable(false, provider)
         }
     }
 
     fun setDiscoveringNearby(enabled: Boolean) {
-        app.bleMeshManager.setDiscoveringNearby(enabled) {
-            prefs.getOrCreateIdentity().directKey
+        val keyProvider: () -> String = { prefs.getOrCreateIdentity().directKey }
+        app.bleMeshManager.setDiscoveringNearby(enabled, keyProvider)
+        if (_uiState.value.settings.classicBridgeEnabled) {
+            app.classicBridgeManager.setDiscoveringNearby(enabled, keyProvider)
+        } else {
+            app.classicBridgeManager.setDiscoveringNearby(false, keyProvider)
         }
     }
 
@@ -242,9 +307,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast(s.contactDeletedToast)
     }
 
-    /**
-     * Borra solo los mensajes del chat privado, manteniendo guardado el contacto.
-     */
     fun clearDirectChat(contactId: String) {
         val s = stringsFor(_uiState.value.settings.language)
         viewModelScope.launch(Dispatchers.IO) {
@@ -270,6 +332,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             reloadLocalData()
         }
         return true
+    }
+
+    fun inviteContactToGroup(group: GroupInfo, contact: Contact) {
+        val identity = _uiState.value.identity
+        val settings = _uiState.value.settings
+        val s = stringsFor(settings.language)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val packetId = CryptoEngine.randomPacketId()
+            val sharedKey = CryptoEngine.deriveSharedSecret(
+                identity.x25519PrivateHex,
+                contact.x25519PublicHex
+            )
+            val blob = CryptoEngine.encryptAesGcm(sharedKey, group.inviteCode, associatedData = packetId)
+            val signature = CryptoEngine.signEd25519(
+                identity.ed25519PrivateHex,
+                "$packetId|${blob.ciphertextBase64}|${blob.nonceBase64}"
+            )
+            val packet = MeshPacket(
+                id = packetId,
+                type = PacketType.GROUP_INVITE,
+                recipientHash = CryptoEngine.routingHash(contact.id),
+                senderPseudoId = CryptoEngine.routingHash(identity.directKey),
+                senderName = "",
+                payloadBase64 = blob.ciphertextBase64,
+                nonceBase64 = blob.nonceBase64,
+                ephemeralPubHex = "",
+                signatureHex = signature,
+                ttl = settings.maxHops,
+                hops = 0,
+                createdAt = System.currentTimeMillis(),
+                isImportant = true
+            )
+            router.enqueueOwnOutgoing(packet)
+            app.triggerAllRadiosSync()
+            showToast(s.groupInviteSentToast(contact.displayName))
+        }
+    }
+
+    fun leaveGroup(groupId: String) {
+        val s = stringsFor(_uiState.value.settings.language)
+        if (_uiState.value.openGroupId == groupId) {
+            engine.activeConversationId = null
+            _uiState.update { it.copy(openGroupId = null) }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            db.deleteGroup(groupId)
+            reloadLocalData()
+        }
+        showToast(s.leftGroupToast)
     }
 
     fun toggleGroupMuted(group: GroupInfo) {
@@ -300,6 +412,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 identity.ed25519PrivateHex,
                 "$packetId|${blob.ciphertextBase64}|${blob.nonceBase64}"
             )
+            val now = System.currentTimeMillis()
             val packet = MeshPacket(
                 id = packetId,
                 type = PacketType.DIRECT_MESSAGE,
@@ -312,10 +425,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 signatureHex = signature,
                 ttl = settings.maxHops,
                 hops = 0,
-                createdAt = System.currentTimeMillis(),
+                createdAt = now,
                 isImportant = isImportant
             )
 
+            val order = db.nextSortOrder(contact.id, now)
             val status = if (_uiState.value.nearbyPeers > 0) MessageStatus.RELAYED else MessageStatus.SENDING
             db.insertMessage(
                 ChatMessage(
@@ -325,15 +439,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     senderName = identity.displayName,
                     senderPseudoId = identity.directKey,
                     text = clean,
-                    timestamp = packet.createdAt,
+                    timestamp = now,
                     isOutgoing = true,
                     hopsUsed = 0,
                     status = status,
-                    isImportant = isImportant
+                    isImportant = isImportant,
+                    sortOrder = order
                 )
             )
             router.enqueueOwnOutgoing(packet)
-            app.bleMeshManager.triggerImmediateSync()
+            app.triggerAllRadiosSync()
             reloadLocalData()
         }
     }
@@ -350,6 +465,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val symKey = group.symmetricKeyHex.fromHex()
             val innerPayload = "${identity.displayName}\n$clean"
             val blob = CryptoEngine.encryptAesGcm(symKey, innerPayload, associatedData = group.id)
+            val now = System.currentTimeMillis()
 
             val packet = MeshPacket(
                 id = packetId,
@@ -363,10 +479,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 signatureHex = "",
                 ttl = settings.maxHops,
                 hops = 0,
-                createdAt = System.currentTimeMillis(),
+                createdAt = now,
                 isImportant = isImportant
             )
 
+            val order = db.nextSortOrder(group.id, now)
             db.insertMessage(
                 ChatMessage(
                     id = packetId,
@@ -375,15 +492,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     senderName = identity.displayName,
                     senderPseudoId = myGroupPseudo,
                     text = clean,
-                    timestamp = packet.createdAt,
+                    timestamp = now,
                     isOutgoing = true,
                     hopsUsed = 0,
                     status = if (_uiState.value.nearbyPeers > 0) MessageStatus.RELAYED else MessageStatus.SENDING,
-                    isImportant = isImportant
+                    isImportant = isImportant,
+                    sortOrder = order
                 )
             )
             router.enqueueOwnOutgoing(packet)
-            app.bleMeshManager.triggerImmediateSync()
+            app.triggerAllRadiosSync()
             reloadLocalData()
         }
     }
@@ -419,7 +537,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isImportant = true
             )
             router.enqueueOwnOutgoing(packet)
-            app.bleMeshManager.triggerImmediateSync()
+            app.triggerAllRadiosSync()
             showToast(s.requestSentToast(targetDisplayName))
         }
     }
@@ -482,7 +600,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             db.deleteContactRequest(request.id)
             router.enqueueOwnOutgoing(acceptPacket)
-            app.bleMeshManager.triggerImmediateSync()
+            app.triggerAllRadiosSync()
             reloadLocalData()
             showToast(stringsFor(settings.language).contactAdded)
         }
@@ -505,6 +623,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     identity = newIdentity,
+                    settings = prefs.loadSettings(),
                     contacts = emptyList(),
                     groups = emptyList(),
                     messages = emptyList(),

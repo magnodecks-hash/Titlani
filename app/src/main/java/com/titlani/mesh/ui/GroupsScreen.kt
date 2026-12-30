@@ -24,10 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
@@ -48,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -58,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.titlani.mesh.mesh.MeshEngine
 import com.titlani.mesh.model.ChatMessage
+import com.titlani.mesh.model.Contact
 import com.titlani.mesh.model.GroupInfo
 import com.titlani.mesh.qr.QrGenerator
 import com.titlani.mesh.qr.QrScannerDialogContent
@@ -69,6 +73,7 @@ import com.titlani.mesh.ui.theme.NeonGlowBg
 import com.titlani.mesh.ui.theme.ObsidianBg
 import com.titlani.mesh.ui.theme.SlateBorder
 import com.titlani.mesh.ui.theme.SlateCard
+import com.titlani.mesh.ui.theme.SlateElevated
 import com.titlani.mesh.ui.theme.TextPrimary
 import com.titlani.mesh.ui.theme.TextSecondary
 
@@ -371,16 +376,21 @@ fun GroupChatThreadScreen(
     group: GroupInfo,
     myDisplayName: String,
     myGroupPseudo: String,
+    contacts: List<Contact>,
     messages: List<ChatMessage>,
     strings: AppStrings,
     onBack: () -> Unit,
     onSend: (String, Boolean) -> Unit,
     onToggleMute: () -> Unit,
+    onInviteContact: (Contact) -> Unit,
+    onLeaveGroup: () -> Unit,
     onRequestDirectContact: (pseudoId: String, displayName: String) -> Unit
 ) {
     var draft by remember { mutableStateOf("") }
     var isImportant by remember { mutableStateOf(false) }
     var showInviteQr by remember { mutableStateOf(false) }
+    var showInviteContactsDialog by remember { mutableStateOf(false) }
+    var showLeaveConfirm by remember { mutableStateOf(false) }
     var selectedMember by remember { mutableStateOf<Pair<String, String>?>(null) }
     var confirmRequestMember by remember { mutableStateOf<Pair<String, String>?>(null) }
     val listState = rememberLazyListState()
@@ -398,7 +408,7 @@ fun GroupChatThreadScreen(
                 .fillMaxWidth()
                 .background(SlateCard)
                 .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 4.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
@@ -420,6 +430,9 @@ fun GroupChatThreadScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            IconButton(onClick = { showInviteContactsDialog = true }) {
+                Icon(Icons.Default.PersonAdd, contentDescription = strings.addContactsToGroupTitle, tint = NeonBlue)
+            }
             IconButton(onClick = onToggleMute) {
                 Icon(
                     imageVector = if (group.muted) Icons.Default.NotificationsOff else Icons.Default.NotificationsActive,
@@ -429,6 +442,9 @@ fun GroupChatThreadScreen(
             }
             IconButton(onClick = { showInviteQr = true }) {
                 Icon(Icons.Default.QrCode2, contentDescription = "QR", tint = NeonBlue)
+            }
+            IconButton(onClick = { showLeaveConfirm = true }) {
+                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = strings.leaveGroupBtn, tint = DangerRed)
             }
         }
 
@@ -481,6 +497,102 @@ fun GroupChatThreadScreen(
         )
     }
 
+    // Dialogo: Agregar contactos directos al grupo (disponible para creador y miembros)
+    if (showInviteContactsDialog) {
+        Dialog(onDismissRequest = { showInviteContactsDialog = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(SlateCard)
+                    .border(1.dp, NeonBlue.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(strings.addContactsToGroupTitle, style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                Text(strings.addContactsToGroupHint, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+
+                if (contacts.isEmpty()) {
+                    Text(
+                        text = strings.noDirectContactsForGroup,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(contacts, key = { it.id }) { contact ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(SlateElevated)
+                                    .border(1.dp, SlateBorder, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = contact.displayName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = { onInviteContact(contact) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = NeonBlue, contentColor = ObsidianBg),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(strings.inviteBtn, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = { showInviteContactsDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = SlateElevated, contentColor = TextPrimary),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(strings.close, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    // Confirmar salida del grupo
+    if (showLeaveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLeaveConfirm = false },
+            containerColor = SlateCard,
+            title = { Text(strings.leaveGroupConfirmTitle, color = DangerRed, fontWeight = FontWeight.Bold) },
+            text = { Text(strings.leaveGroupConfirmBody(group.name), color = TextSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLeaveConfirm = false
+                        onLeaveGroup()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed, contentColor = Color.White)
+                ) {
+                    Text(strings.leaveGroupBtn, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showLeaveConfirm = false }) {
+                    Text(strings.cancel, color = TextSecondary)
+                }
+            }
+        )
+    }
+
     if (showInviteQr) {
         val qrBitmap = remember(group.inviteCode) { QrGenerator.generateBitmap(group.inviteCode, 540) }
         AlertDialog(
@@ -526,7 +638,6 @@ fun GroupChatThreadScreen(
         )
     }
 
-    // Menu de opciones al tocar el nombre de un miembro: Mencionar (@) o Solicitar chat privado
     val chosen = selectedMember
     if (chosen != null) {
         val shortTag = MeshEngine.shortGroupTag(chosen.first)

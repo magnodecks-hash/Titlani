@@ -1,15 +1,25 @@
 package com.titlani.mesh
 
+import com.titlani.mesh.data.AppLockHelper
+import com.titlani.mesh.data.TitlaniDatabase
+import com.titlani.mesh.mesh.ClassicBridgeProtocol
 import com.titlani.mesh.mesh.MeshEngine
 import com.titlani.mesh.mesh.MeshPacketCodec
 import com.titlani.mesh.mesh.MeshRouter
 import com.titlani.mesh.model.MeshPacket
 import com.titlani.mesh.model.PacketType
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import java.nio.charset.StandardCharsets
 
 class MeshRouterTest {
 
@@ -39,8 +49,8 @@ class MeshRouterTest {
     )
 
     @Test
-    fun codecRoundTripPreservesAllFields() {
-        val original = samplePacket(id = "pkt_rt_1", ttl = 50, hops = 3, isImportant = true)
+    fun codecRoundTripPreservesAllFieldsIncludingGroupInvite() {
+        val original = samplePacket(id = "pkt_rt_1", type = PacketType.GROUP_INVITE, ttl = 50, hops = 3, isImportant = true)
         val encoded = MeshPacketCodec.encode(original)
         val decoded = MeshPacketCodec.decode(encoded)
 
@@ -127,5 +137,67 @@ class MeshRouterTest {
         assertTrue(MeshEngine.isMentioningUser("Hola @Munchi ¿sigues ahí?", "Munchi", pseudo))
         assertTrue(MeshEngine.isMentioningUser("Oye #4A9F revisa esto", "Otro", pseudo))
         assertFalse(MeshEngine.isMentioningUser("Hola a todos en el grupo", "Munchi", pseudo))
+    }
+
+    @Test
+    fun classicBridgeBinaryProtocolRoundTripsAllFrameTypes() {
+        val pkt = samplePacket(id = "lite_bridge_1", isImportant = true)
+        val pktBytes = MeshPacketCodec.encode(pkt)
+        val discBytes = "Munchi\ntit1_aaaa_bbbb".toByteArray(StandardCharsets.UTF_8)
+
+        val baos = ByteArrayOutputStream()
+        val out = DataOutputStream(baos)
+        ClassicBridgeProtocol.writeFrame(out, ClassicBridgeProtocol.FRAME_DISCOVERY_QUERY)
+        ClassicBridgeProtocol.writeFrame(out, ClassicBridgeProtocol.FRAME_DISCOVERY_INFO, discBytes)
+        ClassicBridgeProtocol.writeFrame(out, ClassicBridgeProtocol.FRAME_PACKET, pktBytes)
+        ClassicBridgeProtocol.writeFrame(out, ClassicBridgeProtocol.FRAME_SYNC_DONE)
+        out.flush()
+
+        val input = DataInputStream(ByteArrayInputStream(baos.toByteArray()))
+        val f1 = ClassicBridgeProtocol.readFrame(input)
+        val f2 = ClassicBridgeProtocol.readFrame(input)
+        val f3 = ClassicBridgeProtocol.readFrame(input)
+        val f4 = ClassicBridgeProtocol.readFrame(input)
+
+        assertNotNull(f1); assertEquals(ClassicBridgeProtocol.FRAME_DISCOVERY_QUERY, f1!!.type); assertEquals(0, f1.payload.size)
+        assertNotNull(f2); assertEquals(ClassicBridgeProtocol.FRAME_DISCOVERY_INFO, f2!!.type); assertArrayEquals(discBytes, f2.payload)
+        assertNotNull(f3); assertEquals(ClassicBridgeProtocol.FRAME_PACKET, f3!!.type); assertEquals(pkt, MeshPacketCodec.decode(f3.payload))
+        assertNotNull(f4); assertEquals(ClassicBridgeProtocol.FRAME_SYNC_DONE, f4!!.type); assertEquals(0, f4.payload.size)
+    }
+
+    @Test(expected = IOException::class)
+    fun classicBridgeProtocolRejectsOversizedFrame() {
+        val baos = ByteArrayOutputStream()
+        val out = DataOutputStream(baos)
+        out.writeByte(ClassicBridgeProtocol.FRAME_PACKET.toInt())
+        out.writeInt(ClassicBridgeProtocol.MAX_PAYLOAD_BYTES + 1)
+        out.flush()
+
+        val input = DataInputStream(ByteArrayInputStream(baos.toByteArray()))
+        ClassicBridgeProtocol.readFrame(input)
+    }
+
+    @Test
+    fun appLockPinValidationAndSaltedVerification() {
+        assertFalse(AppLockHelper.isValidPinFormat("123"))
+        assertFalse(AppLockHelper.isValidPinFormat("123456789"))
+        assertFalse(AppLockHelper.isValidPinFormat("12ab"))
+        assertTrue(AppLockHelper.isValidPinFormat("1234"))
+        assertTrue(AppLockHelper.isValidPinFormat("12345678"))
+
+        val salt = AppLockHelper.generateSaltHex()
+        val hash = AppLockHelper.hashPin("246810", salt)
+        assertTrue(AppLockHelper.verifyPin("246810", salt, hash))
+        assertFalse(AppLockHelper.verifyPin("246811", salt, hash))
+        assertFalse(AppLockHelper.verifyPin("246810", "wrong_salt", hash))
+    }
+
+    @Test
+    fun monotonicSortOrderAlwaysPlacesReplyAfterPreviousMessagesEvenWithSkewedClock() {
+        // Sujeto 1 tiene reloj adelantado (t = 5000); Sujeto 2 responde con reloj atrasado (t = 4000)
+        val afterSujeto1 = 5000L
+        val replyOrder = TitlaniDatabase.computeNextSortOrder(lastSortOrder = afterSujeto1, localNowMs = 4000L)
+        assertTrue("La respuesta siempre debe quedar despues del mensaje anterior", replyOrder > afterSujeto1)
+        assertEquals(5001L, replyOrder)
     }
 }

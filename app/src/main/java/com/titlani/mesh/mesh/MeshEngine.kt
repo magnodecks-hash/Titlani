@@ -32,8 +32,8 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Motor en segundo plano de Titlani que vive en TitlaniApp.
- * Descifra, guarda en SQLite, envia ACK y muestra notificaciones con vista previa
- * AUN CUANDO la interfaz este cerrada o la pantalla apagada.
+ * Descifra, guarda en SQLite con orden monotono, envia ACK, procesa invitaciones a grupos
+ * y muestra notificaciones con vista previa AUN CUANDO la interfaz este cerrada.
  */
 class MeshEngine(
     private val context: Context,
@@ -73,6 +73,7 @@ class MeshEngine(
             PacketType.CONTACT_REQUEST -> myGroupPseudos.containsKey(packet.recipientHash)
             PacketType.CONTACT_ACCEPT -> myGroupPseudos.containsKey(packet.recipientHash)
             PacketType.DELIVERY_ACK -> packet.recipientHash == myDirectHash
+            PacketType.GROUP_INVITE -> packet.recipientHash == myDirectHash
         }
 
         val isNew = router.onPacketReceived(packet, isForMe = isForMe)
@@ -115,6 +116,7 @@ class MeshEngine(
                 val lines = decrypted.split("\n", limit = 3)
                 val text = if (lines.size == 3) lines[2] else decrypted
 
+                val order = db.nextSortOrder(senderContact.id)
                 db.insertMessage(
                     ChatMessage(
                         id = packet.id,
@@ -127,7 +129,8 @@ class MeshEngine(
                         isOutgoing = false,
                         hopsUsed = packet.hops,
                         status = MessageStatus.DELIVERED,
-                        isImportant = packet.isImportant
+                        isImportant = packet.isImportant,
+                        sortOrder = order
                     )
                 )
 
@@ -136,25 +139,7 @@ class MeshEngine(
                     db.incrementContactUnread(senderContact.id)
                 }
 
-                // Enviar confirmacion ACK para limpiar buzones intermedios
-                val ackPacket = MeshPacket(
-                    id = CryptoEngine.randomPacketId(),
-                    type = PacketType.DELIVERY_ACK,
-                    recipientHash = packet.senderPseudoId,
-                    senderPseudoId = myDirectHash,
-                    senderName = "",
-                    payloadBase64 = "",
-                    nonceBase64 = "",
-                    ephemeralPubHex = "",
-                    signatureHex = "",
-                    ttl = settings.maxHops,
-                    hops = 0,
-                    createdAt = System.currentTimeMillis(),
-                    isImportant = true,
-                    ackTargetId = packet.id
-                )
-                router.enqueueOwnOutgoing(ackPacket)
-                triggerSync()
+                sendDeliveryAck(packet, myDirectHash, settings.maxHops)
 
                 if (!isOpenNow) {
                     val title = if (settings.notificationPreview) senderContact.displayName else s.appName
@@ -173,6 +158,58 @@ class MeshEngine(
                 notifyDataChanged()
             }
 
+            PacketType.GROUP_INVITE -> {
+                if (!isForMe) return
+                val contacts = db.getAllContacts()
+                val senderContact = contacts.firstOrNull {
+                    CryptoEngine.routingHash(it.id) == packet.senderPseudoId
+                } ?: return
+
+                val validSig = CryptoEngine.verifyEd25519(
+                    senderContact.ed25519PublicHex,
+                    "${packet.id}|${packet.payloadBase64}|${packet.nonceBase64}",
+                    packet.signatureHex
+                )
+                if (!validSig) return
+
+                val sharedKey = CryptoEngine.deriveSharedSecret(
+                    identity.x25519PrivateHex,
+                    senderContact.x25519PublicHex
+                )
+                val decrypted = CryptoEngine.decryptAesGcm(
+                    sharedKey,
+                    packet.payloadBase64,
+                    packet.nonceBase64,
+                    associatedData = packet.id
+                ) ?: return
+
+                val parsedGroup = CryptoEngine.parseGroupInvite(decrypted.trim()) ?: return
+                val existing = groups.firstOrNull { it.id == parsedGroup.id }
+                db.upsertGroup(
+                    if (existing != null) {
+                        existing.copy(name = parsedGroup.name)
+                    } else {
+                        parsedGroup
+                    }
+                )
+                sendDeliveryAck(packet, myDirectHash, settings.maxHops)
+
+                val body = if (settings.notificationPreview) {
+                    s.addedYouToGroupNotice(senderContact.displayName, parsedGroup.name)
+                } else {
+                    s.privateNotificationText
+                }
+                showMessageNotification(
+                    notificationId = parsedGroup.id.hashCode(),
+                    title = s.appName,
+                    body = body,
+                    openType = EXTRA_TYPE_GROUP,
+                    openId = parsedGroup.id,
+                    playSound = settings.soundEnabled
+                )
+                notifyDataChanged()
+            }
+
             PacketType.GROUP_MESSAGE -> {
                 val group = groupByHash[packet.recipientHash] ?: return
                 val decrypted = CryptoEngine.decryptAesGcm(
@@ -188,6 +225,7 @@ class MeshEngine(
                 val myGroupPseudo = CryptoEngine.deriveGroupPseudonym(identity, group.id)
                 val mentionedMe = isMentioningUser(text, identity.displayName, myGroupPseudo)
 
+                val order = db.nextSortOrder(group.id)
                 db.insertMessage(
                     ChatMessage(
                         id = packet.id,
@@ -200,7 +238,8 @@ class MeshEngine(
                         isOutgoing = false,
                         hopsUsed = packet.hops,
                         status = MessageStatus.DELIVERED,
-                        isImportant = packet.isImportant
+                        isImportant = packet.isImportant,
+                        sortOrder = order
                     )
                 )
 
@@ -212,7 +251,6 @@ class MeshEngine(
                     }
                 }
 
-                // Si el grupo esta silenciado: cero sonido, cero vibracion, cero alerta arriba
                 if (!group.muted) {
                     if (!isOpenNow) {
                         val title = if (settings.notificationPreview) group.name else s.appName
@@ -316,6 +354,27 @@ class MeshEngine(
                 notifyDataChanged()
             }
         }
+    }
+
+    private fun sendDeliveryAck(packet: MeshPacket, myDirectHash: String, maxHops: Int) {
+        val ackPacket = MeshPacket(
+            id = CryptoEngine.randomPacketId(),
+            type = PacketType.DELIVERY_ACK,
+            recipientHash = packet.senderPseudoId,
+            senderPseudoId = myDirectHash,
+            senderName = "",
+            payloadBase64 = "",
+            nonceBase64 = "",
+            ephemeralPubHex = "",
+            signatureHex = "",
+            ttl = maxHops,
+            hops = 0,
+            createdAt = System.currentTimeMillis(),
+            isImportant = true,
+            ackTargetId = packet.id
+        )
+        router.enqueueOwnOutgoing(ackPacket)
+        triggerSync()
     }
 
     private fun createMessageNotificationChannel() {

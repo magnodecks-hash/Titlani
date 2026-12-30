@@ -15,7 +15,8 @@ enum class PacketType(val wire: String) {
     GROUP_MESSAGE("gm"),
     CONTACT_REQUEST("cr"),
     CONTACT_ACCEPT("ca"),
-    DELIVERY_ACK("ack");
+    DELIVERY_ACK("ack"),
+    GROUP_INVITE("gi");
 
     companion object {
         fun fromWire(wire: String): PacketType? = entries.firstOrNull { it.wire == wire }
@@ -90,11 +91,12 @@ data class ChatMessage(
     val isOutgoing: Boolean,
     val hopsUsed: Int = 0,
     val status: MessageStatus = MessageStatus.SENDING,
-    val isImportant: Boolean = false
+    val isImportant: Boolean = false,
+    val sortOrder: Long = timestamp
 )
 
 /**
- * Persona cercana detectada por Bluetooth cuando tiene "Ser descubierto" encendido.
+ * Persona cercana detectada por Bluetooth (BLE o puente Clasico) cuando tiene "Ser descubierto" encendido.
  */
 data class NearbyDiscoverableUser(
     val displayName: String,
@@ -120,7 +122,7 @@ data class PendingContactRequest(
 )
 
 /**
- * Paquete que salta de celular en celular via Bluetooth LE.
+ * Paquete que salta de celular en celular via Bluetooth LE y Puente Clasico (RFCOMM).
  * Los nodos intermedios no pueden leer payloadBase64 y no conocen la identidad real.
  */
 data class MeshPacket(
@@ -144,9 +146,12 @@ data class AppSettings(
     val language: AppLanguage = AppLanguage.ES,
     val repeaterEnabled: Boolean = true,
     val wifiDirectEnabled: Boolean = true,
+    val classicBridgeEnabled: Boolean = true,
     val maxHops: Int = 25,
     val relayStorageMb: Int = 50,
     val soundEnabled: Boolean = true,
     val notificationPreview: Boolean = true,
-    val largeText: Boolean = false
+    val largeText: Boolean = false,
+    val appLockEnabled: Boolean = false,
+    val appLockTimeoutSec: Int = 0 // 0 = Inmediato, 5, 10, 30, 60
 )

@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -24,8 +25,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.titlani.mesh.mesh.MeshEngine
 import com.titlani.mesh.mesh.MeshForegroundService
+import com.titlani.mesh.ui.AppLockScreen
 import com.titlani.mesh.ui.MainViewModel
 import com.titlani.mesh.ui.TitlaniRootScreen
+import com.titlani.mesh.ui.stringsFor
 import com.titlani.mesh.ui.theme.TitlaniTheme
 
 class MainActivity : ComponentActivity() {
@@ -34,6 +37,9 @@ class MainActivity : ComponentActivity() {
     private var isBluetoothEnabled by mutableStateOf(true)
     private var askedOnceThisSession = false
     private var pendingNotificationTarget by mutableStateOf<Pair<String, String>?>(null)
+
+    private var isAppLocked by mutableStateOf(false)
+    private var lastBackgroundedElapsedMs: Long = 0L
 
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -50,6 +56,12 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.parseColor("#131B2E"))
         )
         super.onCreate(savedInstanceState)
+
+        val app = application as TitlaniApp
+        val initialSettings = app.preferencesStore.loadSettings()
+        if (initialSettings.appLockEnabled && app.preferencesStore.hasAppLockPin()) {
+            isAppLocked = true
+        }
 
         extractNotificationTarget(intent)
         refreshRadioAndPermissionStatus()
@@ -74,14 +86,24 @@ class MainActivity : ComponentActivity() {
             }
 
             TitlaniTheme(largeText = state.settings.largeText) {
-                TitlaniRootScreen(
-                    state = state,
-                    viewModel = vm,
-                    hasMeshPermissions = hasMeshPermissions,
-                    isBluetoothEnabled = isBluetoothEnabled,
-                    onRequestMeshPermissions = { requestMeshPermissionsOrOpenSettings() },
-                    onTurnOnBluetooth = { openBluetoothSettings() }
-                )
+                if (isAppLocked && state.settings.appLockEnabled && app.preferencesStore.hasAppLockPin()) {
+                    AppLockScreen(
+                        expectedLength = app.preferencesStore.getAppLockPinLength(),
+                        strings = stringsFor(state.settings.language),
+                        onVerifyPin = { pin -> app.preferencesStore.verifyAppLockPin(pin) },
+                        onUnlocked = { isAppLocked = false }
+                    )
+                } else {
+                    TitlaniRootScreen(
+                        state = state,
+                        viewModel = vm,
+                        hasMeshPermissions = hasMeshPermissions,
+                        isBluetoothEnabled = isBluetoothEnabled,
+                        onRequestMeshPermissions = { requestMeshPermissionsOrOpenSettings() },
+                        onTurnOnBluetooth = { openBluetoothSettings() },
+                        onOpenBatterySettings = { openBatterySettings() }
+                    )
+                }
             }
         }
     }
@@ -93,7 +115,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        (application as? TitlaniApp)?.bleMeshManager?.setForegroundMode(true)
+        val app = application as? TitlaniApp
+        app?.bleMeshManager?.setForegroundMode(true)
+
+        if (app != null && lastBackgroundedElapsedMs > 0L) {
+            val settings = app.preferencesStore.loadSettings()
+            if (settings.appLockEnabled && app.preferencesStore.hasAppLockPin()) {
+                val elapsedMs = SystemClock.elapsedRealtime() - lastBackgroundedElapsedMs
+                val thresholdMs = settings.appLockTimeoutSec.toLong() * 1_000L
+                if (elapsedMs >= thresholdMs) {
+                    isAppLocked = true
+                }
+            }
+            lastBackgroundedElapsedMs = 0L
+        }
     }
 
     override fun onResume() {
@@ -109,6 +144,7 @@ class MainActivity : ComponentActivity() {
         val app = application as? TitlaniApp
         app?.bleMeshManager?.setForegroundMode(false)
         app?.meshEngine?.activeConversationId = null
+        lastBackgroundedElapsedMs = SystemClock.elapsedRealtime()
     }
 
     private fun extractNotificationTarget(intent: Intent?) {
@@ -124,7 +160,6 @@ class MainActivity : ComponentActivity() {
             add(Manifest.permission.BLUETOOTH_SCAN)
             add(Manifest.permission.BLUETOOTH_ADVERTISE)
             add(Manifest.permission.BLUETOOTH_CONNECT)
-            // Opcionales: si el usuario los rechaza, Bluetooth sigue funcionando normal
             add(Manifest.permission.NEARBY_WIFI_DEVICES)
             add(Manifest.permission.POST_NOTIFICATIONS)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -141,8 +176,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshRadioAndPermissionStatus() {
-        // Wi-Fi Direct (NEARBY_WIFI_DEVICES) y POST_NOTIFICATIONS son 100% opcionales:
-        // Titlani funciona sin problema usando solo Bluetooth si alguien los niega.
         val missingCore = missingMeshPermissions().filter { perm ->
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 (perm != Manifest.permission.POST_NOTIFICATIONS &&
@@ -187,6 +220,17 @@ class MainActivity : ComponentActivity() {
 
     private fun openBluetoothSettings() {
         val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+        runCatching { startActivity(intent) }
+    }
+
+    private fun openBatterySettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", packageName, null)
+            }
+        }
         runCatching { startActivity(intent) }
     }
 }

@@ -16,11 +16,11 @@ import java.nio.charset.StandardCharsets
 /**
  * Base de datos SQLite 100% local dentro del celular.
  * - Los mensajes guardados aqui nunca caducan; solo el usuario puede borrarlos.
- * - Version 2: agrega silencio/menciones en grupos, borrado individual de contactos/hilos
- *   y tabla mesh_queue para que la cola de reenvio sobreviva reinicios del celular.
+ * - Version 3: agrega sort_order monotono por conversacion (inmune a relojes desfasados
+ *   entre telefonos sin internet) y soporte para salir de grupos.
  */
 class TitlaniDatabase(context: Context) :
-    SQLiteOpenHelper(context, "titlani_local.db", null, 2) {
+    SQLiteOpenHelper(context, "titlani_local.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -61,12 +61,13 @@ class TitlaniDatabase(context: Context) :
                 is_outgoing INTEGER NOT NULL,
                 hops_used INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'sending',
-                is_important INTEGER NOT NULL DEFAULT 0
+                is_important INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
         db.execSQL(
-            "CREATE INDEX idx_messages_conv ON messages (conversation_id, timestamp)"
+            "CREATE INDEX idx_messages_conv ON messages (conversation_id, sort_order, timestamp)"
         )
         db.execSQL(
             """
@@ -91,6 +92,11 @@ class TitlaniDatabase(context: Context) :
             runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN muted INTEGER NOT NULL DEFAULT 0") }
             runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN has_unread_mention INTEGER NOT NULL DEFAULT 0") }
             createMeshQueueTable(db)
+        }
+        if (oldVersion < 3) {
+            runCatching { db.execSQL("ALTER TABLE messages ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("UPDATE messages SET sort_order = timestamp WHERE sort_order = 0") }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_messages_conv_v3 ON messages (conversation_id, sort_order, timestamp)") }
         }
     }
 
@@ -195,6 +201,13 @@ class TitlaniDatabase(context: Context) :
     }
 
     @Synchronized
+    fun deleteGroup(groupId: String) {
+        writableDatabase.delete("messages", "conversation_id = ? AND is_group = 1", arrayOf(groupId))
+        writableDatabase.delete("contact_requests", "group_id = ?", arrayOf(groupId))
+        writableDatabase.delete("groups", "id = ?", arrayOf(groupId))
+    }
+
+    @Synchronized
     fun setGroupMuted(groupId: String, muted: Boolean) {
         val cv = ContentValues().apply { put("muted", if (muted) 1 else 0) }
         writableDatabase.update("groups", cv, "id = ?", arrayOf(groupId))
@@ -248,8 +261,27 @@ class TitlaniDatabase(context: Context) :
         )
     }
 
+    /**
+     * Garantiza orden monotono por conversacion incluso si los relojes de dos celulares
+     * sin internet estan desfasados: cada mensaje nuevo queda estrictamente despues del ultimo.
+     */
+    @Synchronized
+    fun nextSortOrder(conversationId: String, nowMs: Long = System.currentTimeMillis()): Long {
+        var maxExisting = 0L
+        readableDatabase.rawQuery(
+            "SELECT MAX(sort_order) FROM messages WHERE conversation_id = ?",
+            arrayOf(conversationId)
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) {
+                maxExisting = c.getLong(0)
+            }
+        }
+        return computeNextSortOrder(maxExisting, nowMs)
+    }
+
     @Synchronized
     fun insertMessage(msg: ChatMessage) {
+        val effectiveSortOrder = if (msg.sortOrder > 0L) msg.sortOrder else nextSortOrder(msg.conversationId)
         val cv = ContentValues().apply {
             put("id", msg.id)
             put("conversation_id", msg.conversationId)
@@ -262,6 +294,7 @@ class TitlaniDatabase(context: Context) :
             put("hops_used", msg.hopsUsed)
             put("status", msg.status.wire)
             put("is_important", if (msg.isImportant) 1 else 0)
+            put("sort_order", effectiveSortOrder)
         }
         writableDatabase.insertWithOnConflict("messages", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
     }
@@ -280,9 +313,9 @@ class TitlaniDatabase(context: Context) :
         readableDatabase.rawQuery(
             """
             SELECT id, conversation_id, is_group, sender_name, sender_pseudo_id, text,
-                   timestamp, is_outgoing, hops_used, status, is_important
+                   timestamp, is_outgoing, hops_used, status, is_important, sort_order
             FROM messages
-            ORDER BY timestamp ASC
+            ORDER BY sort_order ASC, timestamp ASC
             """.trimIndent(),
             null
         ).use { c ->
@@ -299,7 +332,8 @@ class TitlaniDatabase(context: Context) :
                         isOutgoing = c.getInt(7) == 1,
                         hopsUsed = c.getInt(8),
                         status = MessageStatus.fromWire(c.getString(9)),
-                        isImportant = c.getInt(10) == 1
+                        isImportant = c.getInt(10) == 1,
+                        sortOrder = c.getLong(11)
                     )
                 )
             }
@@ -359,8 +393,6 @@ class TitlaniDatabase(context: Context) :
         writableDatabase.delete("contact_requests", "id = ?", arrayOf(requestId))
     }
 
-    // --- Persistencia de cola DTN para sobrevivir reinicios ---
-
     @Synchronized
     fun saveQueuedPacket(packet: MeshPacket, isPendingOutgoing: Boolean) {
         val json = String(MeshPacketCodec.encode(packet), StandardCharsets.UTF_8)
@@ -409,5 +441,10 @@ class TitlaniDatabase(context: Context) :
         writableDatabase.delete("groups", null, null)
         writableDatabase.delete("contact_requests", null, null)
         writableDatabase.delete("mesh_queue", null, null)
+    }
+
+    companion object {
+        fun computeNextSortOrder(lastSortOrder: Long, localNowMs: Long): Long =
+            maxOf(localNowMs, lastSortOrder + 1L)
     }
 }

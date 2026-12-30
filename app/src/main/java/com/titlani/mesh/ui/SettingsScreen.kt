@@ -66,7 +66,8 @@ import com.titlani.mesh.ui.theme.TextSecondary
 fun SettingsScreen(
     state: TitlaniUiState,
     strings: AppStrings,
-    viewModel: MainViewModel
+    viewModel: MainViewModel,
+    onOpenBatterySettings: () -> Unit = {}
 ) {
     val settings = state.settings
     val clipboard = LocalClipboardManager.current
@@ -75,6 +76,7 @@ fun SettingsScreen(
     var showAboutDetails by remember { mutableStateOf(false) }
     var showSupportModal by remember { mutableStateOf(false) }
     var showDiscoveryDialog by remember { mutableStateOf(false) }
+    var showPinSetupDialog by remember { mutableStateOf(false) }
 
     val isDiscoverable = state.discoverableRemainingSec > 0
 
@@ -107,13 +109,20 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Red Mesh sin internet (mantiene diseno actual + Ser descubierto / Descubrir)
+        // 2. Red Mesh sin internet (BLE + Puente Clasico Titlani-Lite + Wi-Fi Direct opcional)
         SettingsCard(title = strings.radioSectionTitle) {
             ToggleRow(
                 title = strings.repeaterTitle,
                 description = strings.repeaterDesc,
                 checked = settings.repeaterEnabled,
                 onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(repeaterEnabled = enabled) } }
+            )
+            HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 10.dp))
+            ToggleRow(
+                title = strings.classicBridgeTitle,
+                description = strings.classicBridgeDesc,
+                checked = settings.classicBridgeEnabled,
+                onCheckedChange = { enabled -> viewModel.updateSettings { it.copy(classicBridgeEnabled = enabled) } }
             )
             HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 10.dp))
             ToggleRow(
@@ -141,6 +150,13 @@ fun SettingsScreen(
                 Icon(Icons.Default.BluetoothSearching, contentDescription = null, tint = NeonBlue, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(strings.discoverNearbyTitle, color = NeonBlue, fontWeight = FontWeight.Bold)
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onOpenBatterySettings,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(strings.batteryUnrestrictedBtn, color = TextPrimary, fontWeight = FontWeight.SemiBold)
             }
             HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 10.dp))
             Text(strings.maxHopsTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
@@ -186,7 +202,70 @@ fun SettingsScreen(
             )
         }
 
-        // 4. Accesibilidad y notificaciones
+        // 4. Bloqueo de aplicacion (App Lock: PIN 4-8 digitos + temporizador)
+        SettingsCard(title = strings.appLockSectionTitle) {
+            ToggleRow(
+                title = strings.appLockToggleTitle,
+                description = strings.appLockToggleDesc,
+                checked = settings.appLockEnabled,
+                onCheckedChange = { wantEnable ->
+                    if (wantEnable) {
+                        showPinSetupDialog = true
+                    } else {
+                        viewModel.disableAppLock()
+                    }
+                }
+            )
+            if (settings.appLockEnabled) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { showPinSetupDialog = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(strings.appLockChangePinBtn, color = NeonBlue, fontWeight = FontWeight.Bold)
+                }
+                HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 10.dp))
+                Text(strings.appLockTimeoutTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectableChipButton(
+                        label = strings.appLockImmediate,
+                        selected = settings.appLockTimeoutSec == 0,
+                        onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 0) } },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SelectableChipButton(
+                        label = strings.appLockSeconds(5),
+                        selected = settings.appLockTimeoutSec == 5,
+                        onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 5) } },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SelectableChipButton(
+                        label = strings.appLockSeconds(10),
+                        selected = settings.appLockTimeoutSec == 10,
+                        onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 10) } },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectableChipButton(
+                        label = strings.appLockSeconds(30),
+                        selected = settings.appLockTimeoutSec == 30,
+                        onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 30) } },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SelectableChipButton(
+                        label = strings.appLockOneMinute,
+                        selected = settings.appLockTimeoutSec == 60,
+                        onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 60) } },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 5. Accesibilidad y notificaciones
         SettingsCard(title = strings.accessibilitySectionTitle) {
             ToggleRow(
                 title = strings.soundTitle,
@@ -210,7 +289,7 @@ fun SettingsScreen(
             )
         }
 
-        // 5. Respaldo y emergencia
+        // 6. Respaldo y emergencia
         SettingsCard(title = strings.securitySectionTitle) {
             OutlinedButton(
                 onClick = {
@@ -236,7 +315,7 @@ fun SettingsScreen(
             }
         }
 
-        // 6. Acerca de / About — vista compacta con Leer mas / Cerrar + Apoyar este proyecto
+        // 7. Acerca de / About — vista compacta con Leer mas / Cerrar + Apoyar este proyecto
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -283,7 +362,6 @@ fun SettingsScreen(
                 textAlign = TextAlign.Center
             )
 
-            // 3 pilares
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -372,6 +450,17 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    if (showPinSetupDialog) {
+        AppLockSetupDialog(
+            strings = strings,
+            onPinConfirmed = { pin ->
+                viewModel.setAppLockPin(pin)
+                showPinSetupDialog = false
+            },
+            onDismiss = { showPinSetupDialog = false }
+        )
     }
 
     if (showDiscoveryDialog) {

@@ -74,7 +74,8 @@ fun TitlaniRootScreen(
     hasMeshPermissions: Boolean = true,
     isBluetoothEnabled: Boolean = true,
     onRequestMeshPermissions: () -> Unit = {},
-    onTurnOnBluetooth: () -> Unit = {}
+    onTurnOnBluetooth: () -> Unit = {},
+    onOpenBatterySettings: () -> Unit = {}
 ) {
     val s = stringsFor(state.settings.language)
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -228,11 +229,14 @@ fun TitlaniRootScreen(
                         group = openGroup,
                         myDisplayName = state.identity.displayName,
                         myGroupPseudo = myGroupPseudo,
+                        contacts = state.contacts,
                         messages = state.messages.filter { it.isGroup && it.conversationId == openGroup.id },
                         strings = s,
                         onBack = { viewModel.openGroup(null) },
                         onSend = { text, important -> viewModel.sendGroupMessage(openGroup, text, important) },
                         onToggleMute = { viewModel.toggleGroupMuted(openGroup) },
+                        onInviteContact = { contact -> viewModel.inviteContactToGroup(openGroup, contact) },
+                        onLeaveGroup = { viewModel.leaveGroup(openGroup.id) },
                         onRequestDirectContact = { pseudoId, displayName ->
                             viewModel.sendGroupContactRequest(openGroup, pseudoId, displayName)
                         }
@@ -243,7 +247,12 @@ fun TitlaniRootScreen(
                         0 -> ChatsScreen(state = state, strings = s, viewModel = viewModel)
                         1 -> GroupsScreen(state = state, strings = s, viewModel = viewModel)
                         2 -> MyIdScreen(state = state, strings = s, viewModel = viewModel)
-                        3 -> SettingsScreen(state = state, strings = s, viewModel = viewModel)
+                        3 -> SettingsScreen(
+                            state = state,
+                            strings = s,
+                            viewModel = viewModel,
+                            onOpenBatterySettings = onOpenBatterySettings
+                        )
                     }
                 }
             }
@@ -270,6 +279,13 @@ fun TitlaniRootScreen(
                         text = s.bleStatusLine(state.bleActive && isBluetoothEnabled, state.blePeersCount),
                         color = NeonBlue,
                         fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = s.classicBridgeStatusLine(
+                            state.settings.classicBridgeEnabled && state.classicBridgeActive && isBluetoothEnabled,
+                            state.classicPeersCount
+                        ),
+                        color = NeonBlue
                     )
                     Text(
                         text = s.wifiStatusLine(state.settings.wifiDirectEnabled, state.wifiPeersCount),

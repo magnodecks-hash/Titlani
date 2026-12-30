@@ -1,5 +1,11 @@
 package com.titlani.mesh.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -26,10 +33,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,9 +56,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.titlani.mesh.R
 import com.titlani.mesh.model.AppLanguage
 import com.titlani.mesh.qr.QrGenerator
+import com.titlani.mesh.qr.QrScannerDialogContent
 import com.titlani.mesh.ui.theme.AmberImportant
 import com.titlani.mesh.ui.theme.DangerRed
 import com.titlani.mesh.ui.theme.EmeraldOk
@@ -61,6 +72,7 @@ import com.titlani.mesh.ui.theme.SlateCard
 import com.titlani.mesh.ui.theme.SlateElevated
 import com.titlani.mesh.ui.theme.TextPrimary
 import com.titlani.mesh.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 
 @Composable
 fun SettingsScreen(
@@ -77,6 +89,17 @@ fun SettingsScreen(
     var showSupportModal by remember { mutableStateOf(false) }
     var showDiscoveryDialog by remember { mutableStateOf(false) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
+    var showRestoreDialog by remember { mutableStateOf(false) }
+    var showRestoreQrScanner by remember { mutableStateOf(false) }
+    var restoreKeyInput by remember { mutableStateOf("") }
+    var restoreError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(copiedBackup) {
+        if (copiedBackup) {
+            delay(2_200L)
+            copiedBackup = false
+        }
+    }
 
     val isDiscoverable = state.discoverableRemainingSec > 0
 
@@ -216,51 +239,57 @@ fun SettingsScreen(
                     }
                 }
             )
-            if (settings.appLockEnabled) {
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = { showPinSetupDialog = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(strings.appLockChangePinBtn, color = NeonBlue, fontWeight = FontWeight.Bold)
-                }
-                HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 10.dp))
-                Text(strings.appLockTimeoutTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SelectableChipButton(
-                        label = strings.appLockImmediate,
-                        selected = settings.appLockTimeoutSec == 0,
-                        onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 0) } },
-                        modifier = Modifier.weight(1f)
-                    )
-                    SelectableChipButton(
-                        label = strings.appLockSeconds(5),
-                        selected = settings.appLockTimeoutSec == 5,
-                        onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 5) } },
-                        modifier = Modifier.weight(1f)
-                    )
-                    SelectableChipButton(
-                        label = strings.appLockSeconds(10),
-                        selected = settings.appLockTimeoutSec == 10,
-                        onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 10) } },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SelectableChipButton(
-                        label = strings.appLockSeconds(30),
-                        selected = settings.appLockTimeoutSec == 30,
-                        onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 30) } },
-                        modifier = Modifier.weight(1f)
-                    )
-                    SelectableChipButton(
-                        label = strings.appLockOneMinute,
-                        selected = settings.appLockTimeoutSec == 60,
-                        onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 60) } },
-                        modifier = Modifier.weight(1f)
-                    )
+            AnimatedVisibility(
+                visible = settings.appLockEnabled,
+                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
+            ) {
+                Column {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { showPinSetupDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(strings.appLockChangePinBtn, color = NeonBlue, fontWeight = FontWeight.Bold)
+                    }
+                    HorizontalDivider(color = SlateBorder, modifier = Modifier.padding(vertical = 10.dp))
+                    Text(strings.appLockTimeoutTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SelectableChipButton(
+                            label = strings.appLockImmediate,
+                            selected = settings.appLockTimeoutSec == 0,
+                            onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 0) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SelectableChipButton(
+                            label = strings.appLockSeconds(5),
+                            selected = settings.appLockTimeoutSec == 5,
+                            onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 5) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SelectableChipButton(
+                            label = strings.appLockSeconds(10),
+                            selected = settings.appLockTimeoutSec == 10,
+                            onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 10) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SelectableChipButton(
+                            label = strings.appLockSeconds(30),
+                            selected = settings.appLockTimeoutSec == 30,
+                            onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 30) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SelectableChipButton(
+                            label = strings.appLockOneMinute,
+                            selected = settings.appLockTimeoutSec == 60,
+                            onClick = { viewModel.updateSettings { it.copy(appLockTimeoutSec = 60) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -289,7 +318,7 @@ fun SettingsScreen(
             )
         }
 
-        // 6. Respaldo y emergencia
+        // 6. Respaldo, restauracion y emergencia
         SettingsCard(title = strings.securitySectionTitle) {
             OutlinedButton(
                 onClick = {
@@ -300,7 +329,22 @@ fun SettingsScreen(
             ) {
                 Text(
                     text = if (copiedBackup) strings.copied else strings.copyPrivateBackupBtn,
-                    color = NeonBlue,
+                    color = if (copiedBackup) EmeraldOk else NeonBlue,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    restoreKeyInput = ""
+                    restoreError = null
+                    showRestoreDialog = true
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = strings.restoreIdentityBtn,
+                    color = AmberImportant,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -315,7 +359,7 @@ fun SettingsScreen(
             }
         }
 
-        // 7. Acerca de / About — vista compacta con Leer mas / Cerrar + Apoyar este proyecto
+        // 7. Acerca de / About — vista compacta con Leer mas / Cerrar animado + Apoyar este proyecto
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -383,7 +427,11 @@ fun SettingsScreen(
                 }
             }
 
-            if (showAboutDetails) {
+            AnimatedVisibility(
+                visible = showAboutDetails,
+                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -450,6 +498,87 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    if (showRestoreDialog) {
+        AlertDialog(
+            onDismissRequest = { showRestoreDialog = false },
+            containerColor = SlateCard,
+            title = { Text(strings.restoreIdentityTitle, color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(strings.restoreIdentityHint, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    OutlinedButton(
+                        onClick = {
+                            showRestoreDialog = false
+                            showRestoreQrScanner = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = NeonBlue)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.scanQrWithCamera, color = NeonBlue, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedTextField(
+                        value = restoreKeyInput,
+                        onValueChange = {
+                            restoreKeyInput = it
+                            restoreError = null
+                        },
+                        label = { Text(strings.restoreIdentityKeyLabel) },
+                        maxLines = 3,
+                        colors = titlaniTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (restoreError != null) {
+                        Text(restoreError!!, color = DangerRed, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (viewModel.restoreIdentityFromBackup(restoreKeyInput)) {
+                            showRestoreDialog = false
+                        } else {
+                            restoreError = strings.restoreIdentityInvalid
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = NeonBlue, contentColor = ObsidianBg)
+                ) {
+                    Text(strings.save, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showRestoreDialog = false }) {
+                    Text(strings.cancel, color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showRestoreQrScanner) {
+        Dialog(onDismissRequest = { showRestoreQrScanner = false }) {
+            QrScannerDialogContent(
+                title = strings.scanBackupQrTitle,
+                hint = strings.scanBackupQrHint,
+                permissionRationale = strings.cameraPermissionRationale,
+                grantPermissionLabel = strings.grantCameraPermission,
+                cancelLabel = strings.cancel,
+                onQrScanned = { scanned ->
+                    showRestoreQrScanner = false
+                    if (!viewModel.restoreIdentityFromBackup(scanned)) {
+                        restoreKeyInput = scanned.trim()
+                        restoreError = strings.restoreIdentityInvalid
+                        showRestoreDialog = true
+                    }
+                },
+                onDismiss = {
+                    showRestoreQrScanner = false
+                    showRestoreDialog = true
+                }
+            )
+        }
     }
 
     if (showPinSetupDialog) {

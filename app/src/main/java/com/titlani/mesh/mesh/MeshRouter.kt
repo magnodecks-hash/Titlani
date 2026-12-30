@@ -4,7 +4,7 @@ import com.titlani.mesh.model.MeshPacket
 import com.titlani.mesh.model.PacketType
 
 /**
- * Enrutador DTN (Store-and-Forward) de Titlani.
+ * Enrutador DTN (Store-and-Forward) de Titlani (v1.0.4).
  *
  * Reglas disenadas con el usuario:
  * 1. SIN caducidad por tiempo: los paquetes no expiran por horas ni dias.
@@ -13,7 +13,8 @@ import com.titlani.mesh.model.PacketType
  *    normales mas antiguos y se protegen los marcados como importantes.
  * 4. Confirmacion de entrega (ACK): al recibirse un ACK, se borra el paquete del buzon
  *    de reenvio y de los reintentos pendientes del emisor.
- * 5. Persistencia opcional en SQLite mediante callbacks para sobrevivir reinicios.
+ * 5. Deduplicacion por dispositivo cercano (sentByPeer): no vuelve a enviar paquetes
+ *    ya entregados al mismo telefono, ahorrando bateria y acelerando mensajes nuevos.
  */
 class MeshRouter(
     private val maxSeenIds: Int = 8000,
@@ -27,6 +28,7 @@ class MeshRouter(
     private val relayQueue = LinkedHashMap<String, MeshPacket>()
     private val relayPacketSizes = HashMap<String, Int>()
     private val pendingOutgoing = LinkedHashMap<String, MeshPacket>()
+    private val syncedIdsByPeer = LinkedHashMap<String, LinkedHashSet<String>>()
 
     @Volatile
     private var maxRelayBytesLimit: Long = maxRelayBytes.coerceAtLeast(2048L)
@@ -44,7 +46,7 @@ class MeshRouter(
         synchronized(lock) {
             for (pkt in pendingPackets) {
                 recordSeenLocked(pkt.id)
-                if (pkt.type != PacketType.DELIVERY_ACK) {
+                if (expectsDeliveryAck(pkt.type)) {
                     pendingOutgoing[pkt.id] = pkt
                 }
                 addToRelayLocked(pkt, persist = false)
@@ -68,12 +70,12 @@ class MeshRouter(
 
     /**
      * Registra un paquete creado por este telefono para reenviarlo cada vez que
-     * aparezca un celular cercano hasta recibir ACK de entrega.
+     * aparezca un celular cercano. Solo los mensajes directos e invitaciones esperan ACK.
      */
     fun enqueueOwnOutgoing(packet: MeshPacket) {
         synchronized(lock) {
             recordSeenLocked(packet.id)
-            val isPending = packet.type != PacketType.DELIVERY_ACK
+            val isPending = expectsDeliveryAck(packet.type)
             if (isPending) {
                 pendingOutgoing[packet.id] = packet
             }
@@ -95,14 +97,12 @@ class MeshRouter(
             }
             recordSeenLocked(packet.id)
 
-            // Si es una confirmacion de entrega (ACK), limpia el paquete original
             if (packet.type == PacketType.DELIVERY_ACK && packet.ackTargetId.isNotEmpty()) {
                 removeFromRelayLocked(packet.ackTargetId, persistRemoval = true)
                 pendingOutgoing.remove(packet.ackTargetId)
                 onDeletePersistedPacket?.invoke(packet.ackTargetId)
             }
 
-            // Reenviar a otros celulares si el modo repetidor esta activo y quedan saltos
             val shouldForward = repeaterEnabled && packet.ttl > 1 &&
                 (!isForMe || packet.type == PacketType.GROUP_MESSAGE || packet.type == PacketType.DELIVERY_ACK)
 
@@ -118,29 +118,64 @@ class MeshRouter(
     }
 
     /**
-     * Devuelve paquetes listos para sincronizar cuando un celular nuevo entra en alcance.
+     * Devuelve paquetes listos para sincronizar con cualquier celular.
      * Prioridad: propios pendientes > ACKs > importantes > resto.
      */
-    fun getPacketsToSync(limit: Int = 60): List<MeshPacket> {
+    fun getPacketsToSync(limit: Int = 60): List<MeshPacket> =
+        getPacketsToSyncForPeer(peerKey = null, limit = limit)
+
+    /**
+     * Devuelve solo los paquetes que aun NO han sido entregados a `peerKey`,
+     * evitando reenvios repetitivos y ahorrando bateria entre celulares cercanos.
+     */
+    fun getPacketsToSyncForPeer(peerKey: String?, limit: Int = 60): List<MeshPacket> {
         synchronized(lock) {
+            val alreadySent = if (peerKey != null) syncedIdsByPeer[peerKey] else null
             val ordered = LinkedHashMap<String, MeshPacket>()
+
+            fun shouldInclude(id: String): Boolean =
+                alreadySent == null || !alreadySent.contains(id)
+
             for ((id, pkt) in pendingOutgoing) {
-                ordered[id] = pkt
-                if (ordered.size >= limit) return ordered.values.toList()
-            }
-            for ((id, pkt) in relayQueue) {
-                if (pkt.type == PacketType.DELIVERY_ACK || pkt.isImportant) {
+                if (shouldInclude(id)) {
                     ordered[id] = pkt
                     if (ordered.size >= limit) return ordered.values.toList()
                 }
             }
             for ((id, pkt) in relayQueue) {
-                if (!ordered.containsKey(id)) {
+                if ((pkt.type == PacketType.DELIVERY_ACK || pkt.isImportant) && shouldInclude(id)) {
+                    ordered[id] = pkt
+                    if (ordered.size >= limit) return ordered.values.toList()
+                }
+            }
+            for ((id, pkt) in relayQueue) {
+                if (!ordered.containsKey(id) && shouldInclude(id)) {
                     ordered[id] = pkt
                     if (ordered.size >= limit) return ordered.values.toList()
                 }
             }
             return ordered.values.toList()
+        }
+    }
+
+    /**
+     * Registra que `peerKey` ya recibio (o nos envio) estos paquetes para no reenviarselos.
+     */
+    fun markPacketsSyncedToPeer(peerKey: String, packetIds: Collection<String>) {
+        if (peerKey.isEmpty() || packetIds.isEmpty()) return
+        synchronized(lock) {
+            val set = syncedIdsByPeer.getOrPut(peerKey) { LinkedHashSet() }
+            for (id in packetIds) {
+                set.add(id)
+                while (set.size > MAX_SYNCED_IDS_PER_PEER) {
+                    val oldest = set.iterator().next()
+                    set.remove(oldest)
+                }
+            }
+            while (syncedIdsByPeer.size > MAX_TRACKED_PEERS) {
+                val oldestPeer = syncedIdsByPeer.keys.iterator().next()
+                syncedIdsByPeer.remove(oldestPeer)
+            }
         }
     }
 
@@ -164,10 +199,14 @@ class MeshRouter(
             relayQueue.clear()
             relayPacketSizes.clear()
             pendingOutgoing.clear()
+            syncedIdsByPeer.clear()
             currentRelayBytes = 0L
             onClearPersistedQueue?.invoke()
         }
     }
+
+    private fun expectsDeliveryAck(type: PacketType): Boolean =
+        type == PacketType.DIRECT_MESSAGE || type == PacketType.GROUP_INVITE
 
     private fun recordSeenLocked(id: String) {
         seenIds.add(id)
@@ -206,7 +245,6 @@ class MeshRouter(
 
     private fun enforceSpaceBudgetLocked(persistRemovals: Boolean) {
         while (currentRelayBytes > maxRelayBytesLimit && relayQueue.isNotEmpty()) {
-            // 1) Buscar primero el paquete NORMAL (no importante) mas antiguo
             var evictId: String? = null
             for ((id, pkt) in relayQueue) {
                 if (!pkt.isImportant) {
@@ -214,7 +252,6 @@ class MeshRouter(
                     break
                 }
             }
-            // 2) Solo si TODOS son importantes, liberar el mas antiguo
             if (evictId == null) {
                 evictId = relayQueue.keys.iterator().next()
             }
@@ -233,5 +270,10 @@ class MeshRouter(
             packet.ephemeralPubHex.length +
             packet.signatureHex.length +
             packet.ackTargetId.length
+    }
+
+    companion object {
+        private const val MAX_TRACKED_PEERS = 100
+        private const val MAX_SYNCED_IDS_PER_PEER = 600
     }
 }

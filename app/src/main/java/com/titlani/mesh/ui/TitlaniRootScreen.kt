@@ -1,5 +1,12 @@
 package com.titlani.mesh.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -93,6 +101,15 @@ fun TitlaniRootScreen(
     val openContact = state.contacts.firstOrNull { it.id == state.openContactId }
     val openGroup = state.groups.firstOrNull { it.id == state.openGroupId }
     val isInConversation = openContact != null || openGroup != null
+
+    // Boton / gesto Atras de Android dentro de un chat o grupo vuelve a la lista en vez de cerrar la app
+    BackHandler(enabled = isInConversation) {
+        if (openContact != null) {
+            viewModel.openContact(null)
+        } else if (openGroup != null) {
+            viewModel.openGroup(null)
+        }
+    }
 
     val totalChatsBadge = state.contacts.sumOf { it.unreadCount } + state.pendingRequests.size
     val totalGroupsBadge = state.groups.sumOf { it.unreadCount }
@@ -243,16 +260,22 @@ fun TitlaniRootScreen(
                     )
                 }
                 else -> {
-                    when (selectedTab) {
-                        0 -> ChatsScreen(state = state, strings = s, viewModel = viewModel)
-                        1 -> GroupsScreen(state = state, strings = s, viewModel = viewModel)
-                        2 -> MyIdScreen(state = state, strings = s, viewModel = viewModel)
-                        3 -> SettingsScreen(
-                            state = state,
-                            strings = s,
-                            viewModel = viewModel,
-                            onOpenBatterySettings = onOpenBatterySettings
-                        )
+                    Crossfade(
+                        targetState = selectedTab,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "tabCrossfade"
+                    ) { tab ->
+                        when (tab) {
+                            0 -> ChatsScreen(state = state, strings = s, viewModel = viewModel)
+                            1 -> GroupsScreen(state = state, strings = s, viewModel = viewModel)
+                            2 -> MyIdScreen(state = state, strings = s, viewModel = viewModel)
+                            3 -> SettingsScreen(
+                                state = state,
+                                strings = s,
+                                viewModel = viewModel,
+                                onOpenBatterySettings = onOpenBatterySettings
+                            )
+                        }
                     }
                 }
             }
@@ -383,6 +406,22 @@ private fun TitlaniTopBar(
     onToggleLanguage: () -> Unit,
     onMeshStatusClick: () -> Unit
 ) {
+    // Pulso sutil en el punto verde cuando hay celulares cercanos
+    val dotAlpha = if (nearbyCount > 0) {
+        val pulse = rememberInfiniteTransition(label = "nearbyDotPulse")
+        pulse.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "dotAlpha"
+        ).value
+    } else {
+        1.0f
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -454,6 +493,7 @@ private fun TitlaniTopBar(
                 Box(
                     modifier = Modifier
                         .size(8.dp)
+                        .alpha(dotAlpha)
                         .clip(CircleShape)
                         .background(if (nearbyCount > 0) EmeraldOk else NeonBlue)
                 )

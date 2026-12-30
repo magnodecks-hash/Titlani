@@ -76,4 +76,19 @@ class CryptoEngineTest {
         val plain = CryptoEngine.decryptAesGcm(parsedInvite.symmetricKeyHex.fromHex(), blob.ciphertextBase64, blob.nonceBase64, g1.id)
         assertEquals("Hola comunidad", plain)
     }
+
+    @Test
+    fun restoreIdentityFromPrivateBackupRecoversExactDirectKey() {
+        val original = CryptoEngine.generateLocalIdentity("Munchi")
+        val restored = CryptoEngine.restoreIdentityFromPrivateBackup(original.privateBackupKey, "NuevoNombre")
+
+        assertNotNull(restored)
+        assertEquals(original.directKey, restored!!.directKey)
+        assertEquals(original.ed25519PublicHex, restored.ed25519PublicHex)
+        assertEquals(original.x25519PublicHex, restored.x25519PublicHex)
+        assertEquals("NuevoNombre", restored.displayName)
+
+        assertNull(CryptoEngine.restoreIdentityFromPrivateBackup("tit1_not_private"))
+        assertNull(CryptoEngine.restoreIdentityFromPrivateBackup("titpriv_short_key"))
+    }
 }

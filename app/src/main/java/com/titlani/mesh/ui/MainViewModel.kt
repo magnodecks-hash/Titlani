@@ -179,7 +179,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateDisplayName(newName: String) {
         val updated = prefs.updateDisplayName(newName)
+        val s = stringsFor(_uiState.value.settings.language)
         _uiState.update { it.copy(identity = updated) }
+        showToast(s.nameSavedToast)
+    }
+
+    fun restoreIdentityFromBackup(rawBackup: String): Boolean {
+        val currentName = _uiState.value.identity.displayName
+        val restored = CryptoEngine.restoreIdentityFromPrivateBackup(rawBackup, currentName) ?: return false
+        prefs.saveIdentity(restored)
+        val s = stringsFor(_uiState.value.settings.language)
+        _uiState.update { it.copy(identity = restored) }
+        showToast(s.restoreIdentitySuccessToast)
+        return true
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
@@ -239,7 +251,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addDiscoveredUser(user: NearbyDiscoverableUser): Boolean {
-        return addContactFromKey(user.directKey, user.displayName)
+        return addContactFromKey(user.directKey, user.displayName, openAfterAdd = false)
     }
 
     fun openContact(contactId: String?) {
@@ -264,7 +276,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addContactFromKey(rawKey: String, customName: String): Boolean {
+    fun addContactFromKey(
+        rawKey: String,
+        customName: String,
+        openAfterAdd: Boolean = true
+    ): Boolean {
         val parsed = CryptoEngine.parseDirectKey(rawKey) ?: return false
         val currentIdentity = _uiState.value.identity
         if (parsed.directKey == currentIdentity.directKey) return false
@@ -281,7 +297,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch(Dispatchers.IO) {
             db.upsertContact(contact)
-            reloadLocalData()
+            val contacts = db.getAllContacts()
+            val groups = db.getAllGroups()
+            val messages = db.getAllMessages()
+            val requests = db.getAllContactRequests()
+            if (openAfterAdd) {
+                engine.activeConversationId = contact.id
+            }
+            _uiState.update {
+                it.copy(
+                    contacts = contacts,
+                    groups = groups,
+                    messages = messages,
+                    pendingRequests = requests,
+                    openContactId = if (openAfterAdd) contact.id else it.openContactId,
+                    openGroupId = if (openAfterAdd) null else it.openGroupId
+                )
+            }
         }
         showToast(stringsFor(_uiState.value.settings.language).contactAdded)
         return true

@@ -1,5 +1,7 @@
 package com.titlani.mesh.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,12 +42,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.titlani.mesh.qr.QrGenerator
 import com.titlani.mesh.ui.theme.AmberImportant
+import com.titlani.mesh.ui.theme.EmeraldOk
 import com.titlani.mesh.ui.theme.NeonBlue
 import com.titlani.mesh.ui.theme.ObsidianBg
 import com.titlani.mesh.ui.theme.SlateBorder
@@ -52,6 +57,7 @@ import com.titlani.mesh.ui.theme.SlateCard
 import com.titlani.mesh.ui.theme.SlateElevated
 import com.titlani.mesh.ui.theme.TextPrimary
 import com.titlani.mesh.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 
 @Composable
 fun MyIdScreen(
@@ -60,10 +66,42 @@ fun MyIdScreen(
     viewModel: MainViewModel
 ) {
     val clipboard = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
     var nameDraft by remember(state.identity.displayName) { mutableStateOf(state.identity.displayName) }
+    var nameJustSaved by remember { mutableStateOf(false) }
     var showPrivateKey by remember { mutableStateOf(false) }
     var copiedDirect by remember { mutableStateOf(false) }
     var copiedPrivate by remember { mutableStateOf(false) }
+
+    LaunchedEffect(nameJustSaved) {
+        if (nameJustSaved) {
+            delay(2_000L)
+            nameJustSaved = false
+        }
+    }
+    LaunchedEffect(copiedDirect) {
+        if (copiedDirect) {
+            delay(2_200L)
+            copiedDirect = false
+        }
+    }
+    LaunchedEffect(copiedPrivate) {
+        if (copiedPrivate) {
+            delay(2_200L)
+            copiedPrivate = false
+        }
+    }
+
+    val saveBtnColor by animateColorAsState(
+        targetValue = if (nameJustSaved) EmeraldOk else NeonBlue,
+        animationSpec = tween(durationMillis = 200),
+        label = "saveNameBtnColor"
+    )
+    val copyDirectColor by animateColorAsState(
+        targetValue = if (copiedDirect) EmeraldOk else NeonBlue,
+        animationSpec = tween(durationMillis = 200),
+        label = "copyDirectBtnColor"
+    )
 
     val qrBitmap = remember(state.identity.directKey) {
         QrGenerator.generateBitmap(state.identity.directKey, 560)
@@ -79,7 +117,7 @@ fun MyIdScreen(
         Text(strings.myIdentityTitle, style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
         Text(strings.myIdentitySubtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
 
-        // Nombre visible editable
+        // Nombre visible editable con confirmacion visual inmediata
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -97,17 +135,27 @@ fun MyIdScreen(
             ) {
                 OutlinedTextField(
                     value = nameDraft,
-                    onValueChange = { nameDraft = it },
+                    onValueChange = {
+                        nameDraft = it
+                        nameJustSaved = false
+                    },
                     singleLine = true,
                     colors = titlaniTextFieldColors(),
                     modifier = Modifier.weight(1f)
                 )
                 Button(
-                    onClick = { viewModel.updateDisplayName(nameDraft) },
-                    colors = ButtonDefaults.buttonColors(containerColor = NeonBlue, contentColor = ObsidianBg),
+                    onClick = {
+                        focusManager.clearFocus()
+                        viewModel.updateDisplayName(nameDraft)
+                        nameJustSaved = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = saveBtnColor, contentColor = ObsidianBg),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text(strings.save, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (nameJustSaved) strings.savedShort else strings.save,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -149,7 +197,7 @@ fun MyIdScreen(
                     clipboard.setText(AnnotatedString(state.identity.directKey))
                     copiedDirect = true
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = NeonBlue, contentColor = ObsidianBg),
+                colors = ButtonDefaults.buttonColors(containerColor = copyDirectColor, contentColor = ObsidianBg),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -205,7 +253,10 @@ fun MyIdScreen(
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(if (copiedPrivate) strings.copied else strings.copyBackup, color = AmberImportant)
+                    Text(
+                        text = if (copiedPrivate) strings.copied else strings.copyBackup,
+                        color = if (copiedPrivate) EmeraldOk else AmberImportant
+                    )
                 }
             }
         }

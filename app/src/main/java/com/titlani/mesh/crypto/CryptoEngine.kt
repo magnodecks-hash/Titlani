@@ -211,6 +211,36 @@ object CryptoEngine {
         )
     }
 
+    /**
+     * Restaura la identidad local completa (y exactamente la misma llave publica tit1_...)
+     * a partir de un respaldo privado titpriv_<ed25519PrivHex>_<x25519PrivHex>.
+     */
+    fun restoreIdentityFromPrivateBackup(raw: String, displayName: String = "Titlani"): LocalIdentity? {
+        val cleaned = raw.trim()
+        val parts = cleaned.split("_")
+        if (parts.size != 3 || parts[0] != "titpriv") return null
+        val edPrivHex = parts[1].lowercase()
+        val xPrivHex = parts[2].lowercase()
+        if (edPrivHex.length != 64 || xPrivHex.length != 64) return null
+        if (!edPrivHex.isValidHex() || !xPrivHex.isValidHex()) return null
+
+        return try {
+            val edPrivParams = Ed25519PrivateKeyParameters(edPrivHex.fromHex(), 0)
+            val edPubHex = edPrivParams.generatePublicKey().encoded.toHex()
+            val xPrivParams = X25519PrivateKeyParameters(xPrivHex.fromHex(), 0)
+            val xPubHex = xPrivParams.generatePublicKey().encoded.toHex()
+            LocalIdentity(
+                ed25519PrivateHex = edPrivHex,
+                ed25519PublicHex = edPubHex,
+                x25519PrivateHex = xPrivHex,
+                x25519PublicHex = xPubHex,
+                displayName = displayName.trim().take(32).ifEmpty { "Titlani" }
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun parseGroupInvite(raw: String): GroupInfo? {
         val cleaned = raw.trim()
         if (!cleaned.startsWith("titgrp_")) return null

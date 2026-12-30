@@ -267,6 +267,7 @@ class ClassicBluetoothBridgeManager(
 
     private fun handleServerConnection(socket: BluetoothSocket) {
         val address = runCatching { socket.remoteDevice?.address }.getOrNull() ?: "classic_peer"
+        val peerKey = "classic:$address"
         try {
             recordActivePeer(address)
             val input = DataInputStream(BufferedInputStream(socket.inputStream))
@@ -278,25 +279,28 @@ class ClassicBluetoothBridgeManager(
                 val frame = ClassicBridgeProtocol.readFrame(input) ?: break
                 when (frame.type) {
                     ClassicBridgeProtocol.FRAME_SYNC_DONE -> break
-                    ClassicBridgeProtocol.FRAME_PACKET -> handleIncomingPacketBytes(frame.payload)
+                    ClassicBridgeProtocol.FRAME_PACKET -> handleIncomingPacketBytes(peerKey, frame.payload)
                     ClassicBridgeProtocol.FRAME_DISCOVERY_QUERY -> clientAskedDiscovery = true
                     ClassicBridgeProtocol.FRAME_DISCOVERY_INFO -> handleDiscoveryPayload(address, frame.payload)
                 }
             }
 
-            // 2. Servidor envia su propio lote y cierra con 0x04
+            // 2. Servidor envia su propio lote (solo paquetes no enviados aun a este telefono) y cierra con 0x04
             if (discoverable && (clientAskedDiscovery || true)) {
                 sendDiscoveryInfoFrame(output)
             }
-            val packets = router.getPacketsToSync(MAX_PACKETS_PER_SYNC)
+            val packets = router.getPacketsToSyncForPeer(peerKey, MAX_PACKETS_PER_SYNC)
+            val sentIds = ArrayList<String>(packets.size)
             for (pkt in packets) {
                 val bytes = MeshPacketCodec.encode(pkt)
                 if (bytes.size <= ClassicBridgeProtocol.MAX_PAYLOAD_BYTES) {
                     ClassicBridgeProtocol.writeFrame(output, ClassicBridgeProtocol.FRAME_PACKET, bytes)
+                    sentIds.add(pkt.id)
                 }
             }
             ClassicBridgeProtocol.writeFrame(output, ClassicBridgeProtocol.FRAME_SYNC_DONE)
             output.flush()
+            router.markPacketsSyncedToPeer(peerKey, sentIds)
         } catch (_: Exception) {
             // Desconexion normal o dispositivo fuera de rango
         } finally {
@@ -309,6 +313,10 @@ class ClassicBluetoothBridgeManager(
         if (!active || !hasConnectPermission()) return
         val now = System.currentTimeMillis()
         for ((address, device) in knownDevices) {
+            val peerKey = "classic:$address"
+            val hasWork = discoveringNearby || discoverable ||
+                router.getPacketsToSyncForPeer(peerKey, 1).isNotEmpty()
+            if (!hasWork) continue
             val last = lastSyncByPeer[address] ?: 0L
             if (force || now - last >= SYNC_COOLDOWN_MS) {
                 lastSyncByPeer[address] = now
@@ -322,6 +330,7 @@ class ClassicBluetoothBridgeManager(
         val adapter = bluetoothAdapter ?: return
         if (!active || !adapter.isEnabled || !hasConnectPermission()) return
         val address = device.address ?: return
+        val peerKey = "classic:$address"
 
         var socket: BluetoothSocket? = null
         try {
@@ -344,22 +353,25 @@ class ClassicBluetoothBridgeManager(
             if (discoverable) {
                 sendDiscoveryInfoFrame(output)
             }
-            val packets = router.getPacketsToSync(MAX_PACKETS_PER_SYNC)
+            val packets = router.getPacketsToSyncForPeer(peerKey, MAX_PACKETS_PER_SYNC)
+            val sentIds = ArrayList<String>(packets.size)
             for (pkt in packets) {
                 val bytes = MeshPacketCodec.encode(pkt)
                 if (bytes.size <= ClassicBridgeProtocol.MAX_PAYLOAD_BYTES) {
                     ClassicBridgeProtocol.writeFrame(output, ClassicBridgeProtocol.FRAME_PACKET, bytes)
+                    sentIds.add(pkt.id)
                 }
             }
             ClassicBridgeProtocol.writeFrame(output, ClassicBridgeProtocol.FRAME_SYNC_DONE)
             output.flush()
+            router.markPacketsSyncedToPeer(peerKey, sentIds)
 
             // 2. Cliente lee frames del servidor hasta 0x04
             while (true) {
                 val frame = ClassicBridgeProtocol.readFrame(input) ?: break
                 when (frame.type) {
                     ClassicBridgeProtocol.FRAME_SYNC_DONE -> break
-                    ClassicBridgeProtocol.FRAME_PACKET -> handleIncomingPacketBytes(frame.payload)
+                    ClassicBridgeProtocol.FRAME_PACKET -> handleIncomingPacketBytes(peerKey, frame.payload)
                     ClassicBridgeProtocol.FRAME_DISCOVERY_INFO -> handleDiscoveryPayload(address, frame.payload)
                 }
             }
@@ -378,8 +390,9 @@ class ClassicBluetoothBridgeManager(
         }
     }
 
-    private fun handleIncomingPacketBytes(payload: ByteArray) {
+    private fun handleIncomingPacketBytes(peerKey: String, payload: ByteArray) {
         val packet = MeshPacketCodec.decode(payload) ?: return
+        router.markPacketsSyncedToPeer(peerKey, listOf(packet.id))
         onPacketDecoded(packet)
     }
 

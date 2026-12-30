@@ -5,8 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -17,15 +20,30 @@ import com.titlani.mesh.TitlaniApp
 import com.titlani.mesh.model.AppLanguage
 
 /**
- * Servicio en primer plano que mantiene activa la escucha BLE / Wi-Fi Direct
- * y reenvia paquetes cifrados cuando el modo repetidor esta encendido.
+ * Servicio en primer plano que mantiene activa la escucha BLE, Puente Clasico y Wi-Fi Direct,
+ * y reacciona automaticamente si el usuario enciende o apaga Bluetooth desde la barra de Android.
  * Compatible desde Android 5.0 (API 21) hasta Android 15+ (API 35).
  */
 class MeshForegroundService : Service() {
 
+    private var btReceiverRegistered = false
+
+    private val bluetoothStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            val app = application as? TitlaniApp ?: return
+            when (state) {
+                BluetoothAdapter.STATE_ON -> app.startMeshRadios()
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> app.stopMeshRadios()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        registerBluetoothStateReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -51,11 +69,31 @@ class MeshForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterBluetoothStateReceiver()
         (application as? TitlaniApp)?.stopMeshRadios()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun registerBluetoothStateReceiver() {
+        if (btReceiverRegistered) return
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(bluetoothStateReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(bluetoothStateReceiver, filter)
+            }
+            btReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterBluetoothStateReceiver() {
+        if (!btReceiverRegistered) return
+        runCatching { unregisterReceiver(bluetoothStateReceiver) }
+        btReceiverRegistered = false
+    }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

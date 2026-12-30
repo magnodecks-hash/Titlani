@@ -200,4 +200,29 @@ class MeshRouterTest {
         assertTrue("La respuesta siempre debe quedar despues del mensaje anterior", replyOrder > afterSujeto1)
         assertEquals(5001L, replyOrder)
     }
+
+    @Test
+    fun perPeerDeduplicationPreventsBatteryDrainAndGroupMsgsDoNotInflatePending() {
+        val router = MeshRouter(maxRelayBytes = 100_000L)
+        val grpMsg = samplePacket(id = "grp_msg_1", type = PacketType.GROUP_MESSAGE)
+        val dmMsg = samplePacket(id = "dm_msg_1", type = PacketType.DIRECT_MESSAGE)
+
+        router.enqueueOwnOutgoing(grpMsg)
+        assertEquals("Mensajes de grupo no esperan ACK y no deben inflar pendingOutgoing", 0, router.pendingOutgoingSize())
+
+        router.enqueueOwnOutgoing(dmMsg)
+        assertEquals(1, router.pendingOutgoingSize())
+
+        // Telefono A recibe ambos paquetes una vez
+        val forPeerAFirst = router.getPacketsToSyncForPeer("ble:AA:BB", 20)
+        assertEquals(2, forPeerAFirst.size)
+        router.markPacketsSyncedToPeer("ble:AA:BB", forPeerAFirst.map { it.id })
+
+        // En el siguiente escaneo al mismo Telefono A, ya no se reenvia nada repetido
+        assertTrue(router.getPacketsToSyncForPeer("ble:AA:BB", 20).isEmpty())
+
+        // Un Telefono B nuevo SI recibe ambos paquetes
+        val forPeerB = router.getPacketsToSyncForPeer("ble:CC:DD", 20)
+        assertEquals(2, forPeerB.size)
+    }
 }

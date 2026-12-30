@@ -227,10 +227,10 @@ class BleMeshManager(
     fun triggerImmediateSync() {
         val adapter = bluetoothAdapter ?: return
         if (!active || !adapter.isEnabled) return
-        val packets = router.getPacketsToSync(limit = 25)
-        if (packets.isEmpty()) return
 
         for (address in discoveredPeers.keys) {
+            val packets = router.getPacketsToSyncForPeer("ble:$address", limit = 25)
+            if (packets.isEmpty()) continue
             runCatching {
                 val device = adapter.getRemoteDevice(address)
                 scope.launch { syncPacketsToDevice(device, packets) }
@@ -320,9 +320,9 @@ class BleMeshManager(
 
             val lastSync = lastSyncByPeer[address] ?: 0L
             if (now - lastSync >= SYNC_COOLDOWN_MS) {
-                lastSyncByPeer[address] = now
-                val packets = router.getPacketsToSync(limit = 20)
+                val packets = router.getPacketsToSyncForPeer("ble:$address", limit = 20)
                 if (packets.isNotEmpty()) {
+                    lastSyncByPeer[address] = now
                     scope.launch {
                         syncPacketsToDevice(device, packets)
                     }
@@ -516,6 +516,7 @@ class BleMeshManager(
 
         val complete = assembledBytes ?: return
         val packet = MeshPacketCodec.decode(complete) ?: return
+        router.markPacketsSyncedToPeer("ble:$peerKey", listOf(packet.id))
         scope.launch {
             onPacketDecoded(packet)
         }
@@ -524,6 +525,7 @@ class BleMeshManager(
     @SuppressLint("MissingPermission")
     private fun syncPacketsToDevice(device: BluetoothDevice, packets: List<MeshPacket>) {
         if (!active) return
+        val peerAddress = device.address ?: "peer"
         val callback = object : BluetoothGattCallback() {
             private var negotiatedChunkSize = 16 // Seguro para MTU minimo de 23 bytes (23 - 3 - 4)
 
@@ -562,6 +564,7 @@ class BleMeshManager(
                 }
 
                 scope.launch {
+                    val sentIds = ArrayList<String>(packets.size)
                     for (packet in packets) {
                         val encoded = MeshPacketCodec.encode(packet)
                         val chunks = splitIntoChunks(encoded, negotiatedChunkSize)
@@ -569,7 +572,9 @@ class BleMeshManager(
                             writeCharacteristicCompat(gatt, rxChar, chunk)
                             delay(CHUNK_DELAY_MS)
                         }
+                        sentIds.add(packet.id)
                     }
+                    router.markPacketsSyncedToPeer("ble:$peerAddress", sentIds)
                     delay(POST_WRITE_DELAY_MS)
                     runCatching { gatt.disconnect() }
                     runCatching { gatt.close() }
